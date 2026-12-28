@@ -1,0 +1,19 @@
+// Early-stage Kore example
+fn main() -> i32 {
+    str name = "Kore"
+    i32 version = 1
+    i64 big = 9000000000
+    bool active = true
+
+    println "Hello from {name} v{version}!"
+    println "Number: ", big, " | active: ", active
+
+    version = 2
+    str copy = name
+    println "{copy} is now v{version}"
+    println "Curly braces: {{like this}}"
+
+    print "Done"
+    println "."
+    return 0
+}
