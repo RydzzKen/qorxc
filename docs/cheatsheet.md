@@ -14,6 +14,7 @@ For the original design direction, see [PRD.md](../PRD.md).
 - [Expressions](#expressions)
 - [Control Flow](#control-flow)
 - [Structs](#structs)
+- [Generics (M8 bootstrap)](#generics-m8-bootstrap)
 - [Pointers](#pointers)
 - [Arrays and Slices (basic)](#arrays-and-slices-basic)
 - [Optionals (basic)](#optionals-basic)
@@ -25,7 +26,9 @@ For the original design direction, see [PRD.md](../PRD.md).
 - [Error Handling (!T)](#error-handling-t)
 - [IO (basic)](#io-basic)
 - [Modules (basic)](#modules-basic)
+- [Package Manager (M8 bootstrap)](#package-manager-m8-bootstrap)
 - [Process (bootstrap)](#process-bootstrap)
+- [FS / String / Env / Path / Buffer std (M8d1 foundations)](#fs--string--env--path--buffer-std-m8d1-foundations)
 - [Freestanding / Kernel (M5 bootstrap)](#freestanding--kernel-m5-bootstrap)
 - [Inline Assembly and Atomics (M5 bootstrap)](#inline-assembly-and-atomics-m5-bootstrap)
 - [Not Yet Implemented / Partial](#not-yet-implemented--partial)
@@ -33,12 +36,20 @@ For the original design direction, see [PRD.md](../PRD.md).
 ## Run / Build
 
 ```sh
-qorxc run examples/hello.qrx         # compile and run
-qorxc examples/hello.qrx             # compile only (outputs ./examples/hello and ./examples/hello.ll)
+qorxc run examples/hello.qrx         # compile and run a file
+qorxc examples/hello.qrx             # compile a file (outputs native binary and .ll)
 qorxc examples/hello.qrx -o hello    # set output name
 qorxc examples/hello.qrx -o hello -s # strip symbols
+qorxc examples/hello.qrx --release   # optimize (-O2)
 qorxc examples/hello.qrx --emit-llvm # emit LLVM IR only
+qorxc examples/hello.qrx --target windows --emit-llvm  # emit Windows-target IR
 qorxc --help                         # show help
+
+qorxc new myapp                      # create a package
+qorxc init                           # initialize current directory as a package
+qorxc build [--release]              # build current package (qorx.toml)
+qorxc run [--release]                # build and run current package
+
 qorxc std list                       # list bundled std modules
 qorxc std install [--user|--prefix <dir>]  # install bundled std to disk
 qorxc std which process              # show where a module resolves from
@@ -178,6 +189,38 @@ struct Point {
 Point p = Point { x: 10, y: 20 }
 println p.x
 ```
+
+## Generics (M8 bootstrap)
+
+Generic functions and structs are monomorphized at compile time.
+
+```qorx
+struct Box<T> {
+    T value
+}
+
+fn identity<T>(T x) -> T {
+    return x
+}
+
+fn unwrap<T>(Box<T> b) -> T {
+    return b.value
+}
+
+fn main() -> i32 {
+    i32 a = identity(7)            // inferred
+    i64 b = identity<i64>(9)       // explicit type arg
+    Box<i32> box = Box<i32> { value: 55 }
+    println unwrap(box)
+    return 0
+}
+```
+
+Current behavior:
+- Type arguments can be explicit (`name<i64>(...)`, `Box<i32> { ... }`).
+- Type arguments can often be inferred from arguments / expected return context.
+- Generic structs can be nested (`Wrap<i64> { inner: Box<i64> { ... } }`).
+- Diagnostics: `E130` cannot infer type parameter, `E131` wrong type-arg count / not generic, `E132` missing type args in type application, `E133` recursive generic struct (not supported).
 
 ## Pointers
 
@@ -373,6 +416,8 @@ Current support: builtin directives (`<io>`), local file import/merge, alias nam
 
 The standard library is embedded in the `qorxc` binary (built from `std/`), so `#using <process>` works right after `cargo install`. `qorxc std install` can also write `std/` to disk (`--user`, `--prefix <dir>`, or default system dir with user fallback). Use `QORX_STD_PATH` to override filesystem std search. Missing modules report `E201` with searched paths + available bundled modules; missing `#from` imports report `E202` with available items.
 
+In package builds (`qorxc build/run` in a directory with `qorx.toml`), dependency package names and the current package name are also resolvable as module roots (for example `#using <mylib>` or `#using <app/helper>`).
+
 ## Process (bootstrap)
 
 ```qorx
@@ -389,6 +434,65 @@ fn main() -> i32 {
 ```
 
 Bootstrap API (`std/process.qrx`): `run(cmd)`, `spawn(cmd)`, `status(cmd)`, `output(cmd, buf, cap)`.
+
+## Package Manager (M8 bootstrap)
+
+```sh
+qorxc new myapp
+cd myapp
+qorxc run
+qorxc build --release
+```
+
+`qorx.toml` example:
+
+```toml
+[package]
+name = "app"
+version = "0.1.0"
+main = "src/main.qrx"
+
+[dependencies]
+mylib = { path = "../mylib" }
+```
+
+Current behavior:
+- `qorxc new <dir>` creates a package skeleton (`qorx.toml`, `src/main.qrx`).
+- `qorxc init [dir]` initializes a package manifest/skeleton.
+- `qorxc build` resolves local path dependencies (transitively), writes `qorx.lock`, then compiles the package entry.
+- `qorxc run` builds and runs the package binary (extra args are passed to the program).
+- Package module resolution includes dependency package roots and the current package root.
+
+Current limits:
+- Local path dependencies only (no registry/version solver).
+- Simple TOML subset parser for `qorx.toml`.
+
+## FS / String / Env / Path / Buffer std (M8d1 foundations)
+
+```qorx
+#using <fs> as fs
+#using <string> as st
+#using <env> as env
+#using <path> as path
+#using <buf> as buf
+```
+
+Bootstrap APIs:
+- `fs.read_file(path, buf, cap) -> i64` (`-1` on error)
+- `fs.write_file(path, data, len) -> i64` (`-1` on error)
+- `fs.remove_file(path) -> i64`
+- `st.str_length(s) -> i64`
+- `st.str_equal(a, b) -> bool`
+- `st.str_copy(dst, src, cap) -> i64`
+- `env.get(name) -> *u8` (`null` when missing)
+- `env.run(command) -> i32`
+- `env.exit_process(status)`
+- `path.basename(path, out, cap) -> i64`
+- `path.dirname(path, out, cap) -> i64`
+- `path.join(a, b, out, cap) -> i64`
+- `buf.new_buf() -> ByteBuf`, `buf.free_buf(&b)`, `buf.reserve(&b, need)`, `buf.push_byte(&b,c)`, `buf.push_bytes(&b,ptr,n)`, `buf.push_cstr(&b,s)`, `buf.cstr(&b)`, `buf.clear(&b)`
+
+These are small C-interop wrappers intended as foundations for future self-hosting work.
 
 ## Freestanding / Kernel (M5 bootstrap)
 
@@ -419,5 +523,6 @@ Current atomics use `seq_cst` ordering.
 ## Not Yet Implemented / Partial
 
 Fat slices (ptr+len), full cast/volatile semantics, richer atomics/memory-order API (`core/atomic` module),
-full stdlib/runtime layers (`core/alloc/std`), package manager, generics,
+full stdlib/runtime layers (`core/alloc/std`), package registry/version solver, full generic constraints/where-clauses,
+self-hosted compiler (M8d), Windows hosted linking toolchain automation,
 ownership/unsafe boundary and borrow checker (planned Phase 4 in [ROADMAP.md](ROADMAP.md)).

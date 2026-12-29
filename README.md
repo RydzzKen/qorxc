@@ -38,10 +38,17 @@ qorxc run examples/hello.qrx
 ## Usage
 
 ```sh
-qorxc run examples/hello.qrx           # compile and run
-qorxc examples/hello.qrx               # compile only (outputs ./examples/hello and ./examples/hello.ll)
+qorxc run examples/hello.qrx           # compile and run a file
+qorxc examples/hello.qrx               # compile a file (outputs native binary and .ll)
 qorxc examples/hello.qrx -o hello      # set output name
 qorxc examples/hello.qrx -o hello -s   # strip symbols
+qorxc examples/hello.qrx --release     # optimize (-O2)
+qorxc examples/hello.qrx --target windows --emit-llvm  # emit Windows-target IR
+
+qorxc new myapp                        # create a package
+qorxc build                            # build current package (qorx.toml)
+qorxc run                              # build and run current package
+qorxc std list                         # list bundled std modules
 qorxc --help
 ```
 
@@ -73,6 +80,10 @@ fn main() -> i32 {
 - M6 bootstrap std/runtime examples: UDP sockets (`net` via extern C), pthread threads, `core/simd` (`Vec4`/`dot`), `alloc` (malloc/free)
 - Process module bootstrap (`std/process.qrx`): `run`/`spawn`/`status`/`output`
 - Bundled stdlib & module tooling: `qorxc std list/install/which/paths`, embedded `std/` works after `cargo install`, `QORX_STD_PATH` override, informative E201/E202 module diagnostics
+- Generics (M8): monomorphized generic functions and structs (`fn id<T>(T x) -> T`, `struct Box<T> { T value }`), explicit type args (`id<i64>(1)`), and basic inference
+- Package manager (M8 bootstrap): `qorxc new/init/build/run`, `qorx.toml` manifest, local path dependencies, transitive deps, and `qorx.lock`
+- Windows target support (M8 bootstrap): target aliases (`windows`, `windows-arm64`, etc.), clang `-target` forwarding, `.exe` output, freestanding Windows COFF objects
+- Stdlib additions for self-hosting foundations: `std/fs.qrx`, `std/string.qrx`, `std/env.qrx`, `std/path.qrx`, and `std/buf.qrx` (file/string/env/path/byte-buffer helpers)
 - `print`, `println`, and `{name}` interpolation
 
 ## Roadmap
@@ -85,7 +96,7 @@ fn main() -> i32 {
 - [x] M5 (bootstrap): `--freestanding`, volatile, atomics, asm; kernel ELF builds (QEMU-ready)
 - [x] M6 (bootstrap): `net` (UDP via extern C), `thread` (pthread), SIMD (`core/simd` Vec4/dot), `alloc` (malloc/free)
 - [x] M7: bundled std/module resolution, auto-install tooling (`qorxc std list/install/which/paths`), informative module errors
-- [ ] M8: generics, package manager, Windows, self-hosting
+- [~] M8: generics (done), package manager bootstrap (done), Windows target bootstrap (done), self-hosting split into M8d1-M8d5 (foundations started; compiler still Rust)
 - [ ] M9-M10 (Phase 4): memory safety without GC/performance loss — ownership + `unsafe` boundary, then safe references/lifetimes/borrow checking
 
 ## Not yet

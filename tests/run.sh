@@ -553,6 +553,404 @@ grep -q "not_a_symbol" "$tmpdir/baditem.err" || fail "missing export names symbo
 grep -q "available items" "$tmpdir/baditem.err" || fail "missing export lists available items"
 pass "missing module export informative error"
 
+echo "== m8 generics =="
+cat > "$tmpdir/generics.qrx" << 'Q'
+struct Box<T> {
+    T value
+}
+
+struct Pair<A, B> {
+    A first
+    B second
+}
+
+fn identity<T>(T x) -> T {
+    return x
+}
+
+fn choose<T>(bool ok, T a, T b) -> T {
+    if (ok) {
+        return a
+    }
+    return b
+}
+
+fn unwrap<T>(Box<T> b) -> T {
+    return b.value
+}
+
+fn maybe<T>(bool ok, T v) -> !T {
+    if (!ok) {
+        fail Error { code: 4, message: "nope" }
+    }
+    return v
+}
+
+fn main() -> i32 {
+    i32 a = identity(7)
+    println a
+    i64 b = identity<i64>(9)
+    println b
+    i64 c = choose(true, b, 3)
+    println c
+    Box<i32> box = Box<i32> { value: 55 }
+    println unwrap(box)
+    Pair<i32, i64> pair = Pair<i32, i64> { first: 3, second: 9000000000 }
+    println pair.first
+    println pair.second
+    i32 x = maybe(true, 77) else err {
+        println err.code
+        return 1
+    }
+    println x
+    i32 y = maybe(false, 1) else err {
+        println err.code
+        println err.message
+        return 0
+    }
+    return 2
+}
+Q
+gen_out="$($QORXC run "$tmpdir/generics.qrx" 2>&1)"
+assert_eq "generic functions and generic structs" "$(printf '7\n9\n9\n55\n3\n9000000000\n77\n4\nnope')" "$gen_out"
+
+cat > "$tmpdir/genuninfer.qrx" << 'Q'
+fn make<T>() -> T {
+    T x
+    return x
+}
+
+fn main() -> i32 {
+    make()
+    return 0
+}
+Q
+set +e
+"$QORXC" run "$tmpdir/genuninfer.qrx" >"$tmpdir/genuninfer.out" 2>"$tmpdir/genuninfer.err"
+genuninfer_code=$?
+set -e
+[ "$genuninfer_code" -ne 0 ] || fail "uninferred generic call should fail"
+grep -q "E130" "$tmpdir/genuninfer.err" || fail "uninferred generic reports E130"
+grep -q "cannot infer generic type parameter" "$tmpdir/genuninfer.err" || fail "E130 explains inference"
+pass "generic inference diagnostic"
+
+cat > "$tmpdir/genarity.qrx" << 'Q'
+fn identity<T>(T x) -> T {
+    return x
+}
+
+fn main() -> i32 {
+    i32 x = identity<i32, i64>(1)
+    return 0
+}
+Q
+set +e
+"$QORXC" run "$tmpdir/genarity.qrx" >"$tmpdir/genarity.out" 2>"$tmpdir/genarity.err"
+genarity_code=$?
+set -e
+[ "$genarity_code" -ne 0 ] || fail "wrong generic arity should fail"
+grep -q "E131" "$tmpdir/genarity.err" || fail "wrong generic arity reports E131"
+grep -q "expects 1 type argument" "$tmpdir/genarity.err" || fail "E131 explains arity"
+pass "generic arity diagnostic"
+
+cat > "$tmpdir/gennested.qrx" << 'Q'
+struct Box<T> {
+    T value
+}
+
+struct Wrap<T> {
+    Box<T> inner
+}
+
+fn unwrap<T>(Box<T> b) -> T {
+    return b.value
+}
+
+fn unwrap_wrap<T>(Wrap<T> w) -> T {
+    return w.inner.value
+}
+
+fn negative<T>(T x) -> T {
+    return x
+}
+
+fn main() -> i32 {
+    println unwrap(Box<i32> { value: 77 })
+    Wrap<i64> w = Wrap<i64> { inner: Box<i64> { value: 9000000000 } }
+    println unwrap_wrap(w)
+    println negative(-5)
+    return 0
+}
+Q
+gen_nested_out="$($QORXC run "$tmpdir/gennested.qrx" 2>&1)"
+assert_eq "nested/direct generic inference" "$(printf '77\n9000000000\n-5')" "$gen_nested_out"
+
+cat > "$tmpdir/genrecursive.qrx" << 'Q'
+struct Node<T> {
+    T value
+    *Node<T> next
+}
+
+fn main() -> i32 {
+    Node<i32> n
+    return 0
+}
+Q
+set +e
+"$QORXC" run "$tmpdir/genrecursive.qrx" >"$tmpdir/genrecursive.out" 2>"$tmpdir/genrecursive.err"
+genrecursive_code=$?
+set -e
+[ "$genrecursive_code" -ne 0 ] || fail "recursive generic struct should fail"
+grep -q "E133" "$tmpdir/genrecursive.err" || fail "recursive generic struct reports E133"
+grep -q "recursive generic struct" "$tmpdir/genrecursive.err" || fail "E133 explains recursion"
+pass "recursive generic struct diagnostic"
+
+echo "== m8 package manager =="
+pkgroot="$tmpdir/pkg"
+mkdir -p "$pkgroot"
+(
+  cd "$pkgroot"
+  "$QORXC" new mylib >/dev/null
+  "$QORXC" new app >/dev/null
+)
+cat > "$pkgroot/mylib/src/mylib.qrx" << 'Q'
+fn twice(i32 x) -> i32 {
+    return x * 2
+}
+Q
+cat > "$pkgroot/app/qorx.toml" << 'Q'
+[package]
+name = "app"
+version = "0.1.0"
+main = "src/main.qrx"
+
+[dependencies]
+mylib = { path = "../mylib" }
+Q
+cat > "$pkgroot/app/src/main.qrx" << 'Q'
+#using <mylib> as lib
+
+fn main() -> i32 {
+    println lib.twice(21)
+    return 0
+}
+Q
+pkg_build="$(cd "$pkgroot/app" && "$QORXC" build 2>&1)"
+echo "$pkg_build" | grep -q "built app" || fail "package build output"
+[ -x "$pkgroot/app/build/app" ] || fail "package build binary"
+[ -f "$pkgroot/app/qorx.lock" ] || fail "package lockfile written"
+grep -q 'name = "mylib"' "$pkgroot/app/qorx.lock" || fail "lockfile records dependency"
+grep -q 'path = "../mylib"' "$pkgroot/app/qorx.lock" || fail "lockfile records dependency path"
+pass "package new/build/lockfile with path dependency"
+
+pkg_run="$(cd "$pkgroot/app" && "$QORXC" run 2>&1)"
+assert_eq "package run with dependency module" "42" "$pkg_run"
+pkg_run_rel="$(cd "$pkgroot/app" && "$QORXC" run --release 2>&1)"
+assert_eq "package release run" "42" "$pkg_run_rel"
+
+pkg_init="$tmpdir/pkginit"
+mkdir -p "$pkg_init"
+"$QORXC" init "$pkg_init" >/dev/null
+[ -f "$pkg_init/qorx.toml" ] || fail "qorxc init manifest"
+[ -f "$pkg_init/src/main.qrx" ] || fail "qorxc init main"
+pass "package init"
+
+# Transitive path dependencies and package-lock coverage.
+mkdir -p "$tmpdir/pkgtrans/base/src" "$tmpdir/pkgtrans/mid/src" "$tmpdir/pkgtrans/app/src"
+cat > "$tmpdir/pkgtrans/base/qorx.toml" << 'Q'
+[package]
+name = "base"
+version = "0.1.0"
+main = "src/base.qrx"
+Q
+cat > "$tmpdir/pkgtrans/base/src/base.qrx" << 'Q'
+fn baseval() -> i32 {
+    return 10
+}
+Q
+cat > "$tmpdir/pkgtrans/mid/qorx.toml" << 'Q'
+[package]
+name = "mid"
+version = "0.1.0"
+main = "src/mid.qrx"
+
+[dependencies]
+base = { path = "../base" }
+Q
+cat > "$tmpdir/pkgtrans/mid/src/mid.qrx" << 'Q'
+#using <base> as base
+
+fn midval(i32 x) -> i32 {
+    return base.baseval() + x
+}
+Q
+cat > "$tmpdir/pkgtrans/app/qorx.toml" << 'Q'
+[package]
+name = "app"
+version = "0.1.0"
+main = "src/main.qrx"
+
+[dependencies]
+mid = { path = "../mid" }
+Q
+cat > "$tmpdir/pkgtrans/app/src/helper.qrx" << 'Q'
+fn bump(i32 x) -> i32 {
+    return x + 1
+}
+Q
+cat > "$tmpdir/pkgtrans/app/src/main.qrx" << 'Q'
+#using <app/helper> as helper
+#using <mid> as m
+
+fn main() -> i32 {
+    println helper.bump(m.midval(5))
+    return 0
+}
+Q
+pkg_trans_out="$(cd "$tmpdir/pkgtrans/app" && "$QORXC" run 2>&1)"
+assert_eq "transitive package dependencies and root modules" "16" "$pkg_trans_out"
+grep -q 'name = "base"' "$tmpdir/pkgtrans/app/qorx.lock" || fail "lockfile includes transitive dependency"
+grep -q 'name = "mid"' "$tmpdir/pkgtrans/app/qorx.lock" || fail "lockfile includes direct dependency"
+pass "package transitive dependencies"
+
+# Dependency cycles must be rejected with a useful error.
+mkdir -p "$tmpdir/pkgcycle/one/src" "$tmpdir/pkgcycle/two/src"
+cat > "$tmpdir/pkgcycle/one/qorx.toml" << 'Q'
+[package]
+name = "one"
+version = "0.1.0"
+main = "src/main.qrx"
+
+[dependencies]
+two = { path = "../two" }
+Q
+cat > "$tmpdir/pkgcycle/two/qorx.toml" << 'Q'
+[package]
+name = "two"
+version = "0.1.0"
+main = "src/main.qrx"
+
+[dependencies]
+one = { path = "../one" }
+Q
+printf 'fn main() -> i32 { return 0 }\n' > "$tmpdir/pkgcycle/one/src/main.qrx"
+printf 'fn main() -> i32 { return 0 }\n' > "$tmpdir/pkgcycle/two/src/main.qrx"
+set +e
+(cd "$tmpdir/pkgcycle/one" && "$QORXC" build) >"$tmpdir/pkgcycle.out" 2>"$tmpdir/pkgcycle.err"
+pkgcycle_code=$?
+set -e
+[ "$pkgcycle_code" -ne 0 ] || fail "dependency cycle should fail"
+grep -q "dependency cycle" "$tmpdir/pkgcycle.err" || fail "dependency cycle diagnostic"
+pass "package dependency cycle diagnostic"
+
+echo "== m8 windows target =="
+"$QORXC" examples/hello.qrx --emit-llvm --target windows -o "$tmpdir/winhello"
+grep -q 'target triple = "x86_64-pc-windows-gnu"' "$tmpdir/winhello.ll" || fail "windows target triple"
+pass "windows target IR emission"
+
+"$QORXC" examples/hello.qrx --emit-llvm --target windows-arm64 -o "$tmpdir/winarm"
+grep -q 'target triple = "aarch64-pc-windows-gnu"' "$tmpdir/winarm.ll" || fail "windows-arm64 target triple"
+pass "windows arm64 target alias"
+
+"$QORXC" examples/hello.qrx --emit-llvm --target linux -o "$tmpdir/winlin"
+grep -q 'target triple = "x86_64-unknown-linux-gnu"' "$tmpdir/winlin.ll" || fail "linux target alias"
+pass "linux target alias"
+
+cat > "$tmpdir/winobj.qrx" << 'Q'
+fn main() -> i32 {
+    return 0
+}
+Q
+"$QORXC" "$tmpdir/winobj.qrx" --freestanding --target windows -o "$tmpdir/winobj.o"
+[ -s "$tmpdir/winobj.o" ] || fail "windows freestanding object generated"
+if command -v od >/dev/null 2>&1; then
+  coff_magic="$(od -An -tx1 -N2 "$tmpdir/winobj.o" | tr -d ' \n')"
+  [ "$coff_magic" = "6486" ] || fail "windows freestanding object is COFF (got $coff_magic)"
+fi
+pass "windows freestanding COFF object"
+
+echo "== m8 selfhost std foundations =="
+cat > "$tmpdir/fsstr.qrx" << Q
+#using <fs> as fs
+#using <string> as st
+
+fn main() -> i32 {
+    println st.str_length("qorx m8")
+
+    [64]u8 copybuf
+    i64 copied = st.str_copy(&copybuf[0], "qorx m8", 64)
+    println copied
+    println &copybuf[0]
+    bool same = st.str_equal(&copybuf[0], &copybuf[0])
+    println same
+
+    i64 w = fs.write_file("$tmpdir/fsio.txt", "hello selfhost", 14)
+    println w
+    [64]u8 buf
+    i64 n = fs.read_file("$tmpdir/fsio.txt", &buf[0], 63)
+    println n
+    *u8 end = (&buf[0] as i64 + n) as *u8
+    *end = 0
+    println &buf[0]
+    i64 rm = fs.remove_file("$tmpdir/fsio.txt")
+    println rm
+    return 0
+}
+Q
+fsstr_out="$($QORXC run "$tmpdir/fsstr.qrx" 2>&1)"
+assert_eq "fs/string std modules" "$(printf '7\n7\nqorx m8\ntrue\n14\n14\nhello selfhost\n0')" "$fsstr_out"
+[ ! -e "$tmpdir/fsio.txt" ] || fail "fs.remove_file removes file"
+pass "std fs/string modules"
+
+cat > "$tmpdir/m8d1.qrx" << 'Q'
+#using <env> as env
+#using <path> as path
+#using <buf> as buf
+#using <fs> as fs
+
+fn main() -> i32 {
+    [128]u8 out
+    i64 n = path.basename("/tmp/hello.qrx", &out[0], 128)
+    println n
+    println &out[0]
+    i64 dn = path.dirname("/tmp/hello.qrx", &out[0], 128)
+    println dn
+    println &out[0]
+    i64 jn = path.join("/tmp", "hello.qrx", &out[0], 128)
+    println jn
+    println &out[0]
+
+    buf.ByteBuf b = buf.new_buf()
+    buf.push_cstr(&b, "hello")
+    buf.push_byte(&b, 32)
+    buf.push_cstr(&b, "qorx")
+    *u8 s = buf.cstr(&b)
+    println b.len
+    println s
+
+    i64 w = fs.write_file("/tmp/qorx-m8d1.txt", b.data, b.len)
+    println w
+    [64]u8 rb
+    i64 rn = fs.read_file("/tmp/qorx-m8d1.txt", &rb[0], 63)
+    *u8 end = (&rb[0] as i64 + rn) as *u8
+    *end = 0
+    println &rb[0]
+    fs.remove_file("/tmp/qorx-m8d1.txt")
+    buf.free_buf(&b)
+
+    *u8 missing = env.get("QORX_M8D1_MISSING_12345")
+    if (missing == 0 as *u8) {
+        println "noenv"
+    } else {
+        println "env"
+    }
+    return 0
+}
+Q
+m8d1_out="$($QORXC run "$tmpdir/m8d1.qrx" 2>&1)"
+assert_eq "env/path/buf std foundations" "$(printf '9\nhello.qrx\n4\n/tmp\n14\n/tmp/hello.qrx\n10\nhello qorx\n10\nhello qorx\nnoenv')" "$m8d1_out"
+pass "std env/path/buf modules"
+
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
   cargo test --quiet -- --nocapture >/dev/null

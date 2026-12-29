@@ -73,6 +73,10 @@ fn main() -> i32 {
 - Bootstrap std/runtime M6: UDP socket (`net` via extern C), thread pthread, `core/simd` (`Vec4`/`dot`), `alloc` (malloc/free)
 - Bootstrap modul process (`std/process.qrx`): `run`/`spawn`/`status`/`output`
 - Stdlib bawaan & tooling modul: `qorxc std list/install/which/paths`, `std/` ter-embed jadi langsung jalan setelah `cargo install`, override `QORX_STD_PATH`, diagnostik modul E201/E202 informatif
+- Generics (M8): fungsi dan struct generic monomorphized (`fn id<T>(T x) -> T`, `struct Box<T> { T value }`), argumen tipe eksplisit (`id<i64>(1)`), dan inferensi dasar
+- Package manager (bootstrap M8): `qorxc new/init/build/run`, manifest `qorx.toml`, dependency path lokal, dependency transitif, dan `qorx.lock`
+- Dukungan target Windows (bootstrap M8): alias target (`windows`, `windows-arm64`, dll.), penerusan `-target` ke clang, output `.exe`, object COFF freestanding Windows
+- Tambahan stdlib untuk fondasi self-hosting: `std/fs.qrx`, `std/string.qrx`, `std/env.qrx`, `std/path.qrx`, dan `std/buf.qrx` (helper file/string/env/path/byte-buffer)
 - `print`, `println`, dan interpolasi `{name}`
 
 ## Roadmap
@@ -85,7 +89,7 @@ fn main() -> i32 {
 - [x] M5 (bootstrap): `--freestanding`, volatile, atomics, asm; kernel ELF bisa dibangun (siap QEMU)
 - [x] M6 (bootstrap): `net` (UDP via extern C), `thread` (pthread), SIMD (`core/simd` Vec4/dot), `alloc` (malloc/free)
 - [x] M7: bundled std/module resolution, auto-install tooling (`qorxc std list/install/which/paths`), informative module errors
-- [ ] M8: generics, package manager, Windows, self-hosting
+- [~] M8: generics (selesai), package manager bootstrap (selesai), target Windows bootstrap (selesai), self-hosting dipecah jadi M8d1-M8d5 (fondasi mulai; compiler masih Rust)
 - [ ] M9-M10 (Fase 4): keamanan memori tanpa mengorbankan performa dan tanpa GC — ownership + batas `unsafe`, lalu referensi aman/lifetime/borrow checker
 
 ## Belum ada

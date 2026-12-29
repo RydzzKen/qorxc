@@ -48,11 +48,31 @@ M4 includes local module loading (`#using "./file.qrx"`), namespace/alias module
 | --- | --- | --- | --- |
 | M6 | `net`, `thread`, SIMD, `alloc` | UDP server and matrix benchmark run | `[x]` bootstrap |
 | M7 | Std/module resolution and automatic installation (`qorxc` + `std/`), distribution tooling | `#using <...>` works after install without manual copying | `[x]` |
-| M8 | Generics, package manager, Windows, self-hosting | Redesigned after M6 | `[ ]` |
+| M8a | Generics (monomorphized functions/structs, explicit type args, basic inference) | Generic functions/structs compile and run with clear diagnostics | `[x]` bootstrap |
+| M8b | Package manager (local path deps, lockfile, `qorxc new/init/build/run`) | A multi-package app builds/runs with transitive path deps and `qorx.lock` | `[x]` bootstrap |
+| M8c | Windows target support | Windows-target IR/objects build; hosted binaries link when mingw-w64 is installed | `[~]` bootstrap |
+| M8d1 | Self-hosting foundations (stdlib/compiler utilities) | `std/fs`, `std/string`, path/env/process helpers, and growable byte buffer utilities are usable for compiler code | `[~]` bootstrap |
+| M8d2 | Language/stdlib prerequisites for compiler code | Enums/match (or equivalent tagged unions), collections/maps, and richer string/byte APIs needed by compiler data structures | `[ ]` |
+| M8d3 | Self-hosted frontend prototype | Lexer + parser written in Qorx can parse a compiler subset and emit diagnostics/AST dumps | `[ ]` |
+| M8d4 | Self-hosted codegen/driver bootstrap | Qorx-written compiler subset can emit LLVM IR and drive clang for simple programs | `[ ]` |
+| M8d5 | Full self-host | Qorx-written compiler can build the current compiler and pass the test suite | `[ ]` |
 
 M6 bootstrap ships `std/net.qrx`, `std/alloc.qrx`, `std/core/simd.qrx`, and `std/process.qrx` with examples. APIs may become method-based/lower-level later.
 
 M7 ships embedded stdlib (`build.rs` bundles `std/` into `qorxc`), `qorxc std list/install/which/paths`, `QORX_STD_PATH`, and informative `E201`/`E202` module diagnostics.
+
+M8a ships monomorphized generic functions and structs, explicit type arguments, basic inference, nested generic args, and diagnostics (`E130`-`E133`).
+
+M8b ships `qorx.toml`, local path dependencies (including transitive resolution), `qorx.lock`, package-root module resolution, and `qorxc new/init/build/run`.
+
+M8c ships target aliases (`windows`/`win64`/`windows-x86`/`windows-arm64`/`linux`), clang `-target` forwarding, `.exe` output for Windows targets, and freestanding Windows COFF object generation. Hosted Windows linking is validated by toolchain availability (requires mingw-w64 libs/sysroot).
+
+M8d (self-hosting) is split into stages:
+- M8d1 foundations: `std/fs.qrx`, `std/string.qrx`, `std/env.qrx`, `std/path.qrx`, and `std/buf.qrx` are added (bootstrap). Still missing argv/argc helpers and richer file metadata APIs.
+- M8d2 prerequisites: compiler-friendly language/stdlib features (enums/match or tagged unions, collections/maps, richer string/byte APIs).
+- M8d3 frontend prototype: lexer/parser in Qorx for a compiler subset.
+- M8d4 codegen/driver bootstrap: emit LLVM IR and invoke clang from Qorx.
+- M8d5 full self-host: Qorx compiler builds itself and passes tests.
 
 ## Phase 4 — Memory safety and ownership (planned)
 
@@ -71,6 +91,18 @@ Open design decisions:
 - How strict the ownership/aliasing model should be, and how much ergonomics/lifetime inference to support.
 - Interaction between ownership, generics/collections (M8), and `unsafe` APIs in `std`.
 - Whether basic ownership/move rules should land earlier alongside M8 generics/collections, before the full borrow checker in Phase 4.
+
+## Phase 5 — Hardening and release tooling (planned, optional)
+
+Optional opt-in hardening for distributed binaries, independent of the language milestones above. Obfuscation raises the cost of static reverse engineering; it is not a cryptographic security boundary, and hardcoded secrets can still be recovered at runtime.
+
+| Milestone | Content | Done when | Status |
+| --- | --- | --- | --- |
+| H1 | Release hygiene and path hiding: `-s/--strip` passes `--strip-all` and `--build-id=none` to the linker; `--obf-paths` hashes source and std paths to random 8-character IDs for `source_filename` and runtime/compile diagnostics | `--obf-paths` binaries and IR contain no local paths; integration tests verify with `strings` | `[ ]` |
+| H2 | String literal protection: `--obf-strings` encrypts literals with a random compile-time XOR key, decrypts on the stack at runtime, and wipes buffers with `llvm.memset` after use | A test binary compiled with `--obf-strings` still runs correctly and leaks no literal strings in `strings` | `[ ]` |
+| H3 | Control-flow and instruction obfuscation: `--obf-flow` (flattening and bogus branches) and `--obf-sub` (MBA arithmetic/logic substitution) implemented as IR passes | Correctness suite passes with `--obf-flow` and `--obf-sub`; output remains semantically equivalent | `[ ]` |
+
+`--obfuscate` enables full obfuscation (paths + strings + flow + sub) and implies `-s/--strip`. It may land incrementally as H1–H3 become available and remains opt-in.
 
 ## Related documents
 

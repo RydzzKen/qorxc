@@ -1,0 +1,117 @@
+extern "C" {
+    fn strlen(*u8 s) -> u64
+    fn memcpy(*u8 dst, *u8 src, u64 n) -> *u8
+}
+
+fn slen(*u8 s) -> i64 {
+    return strlen(s) as i64
+}
+
+fn is_sep(u8 c) -> bool {
+    return c == 47
+}
+
+// Returns pointer to last path separator, or null.
+fn last_sep(*u8 path) -> *u8 {
+    i64 n = slen(path)
+    i64 i = n - 1
+    while (i >= 0) {
+        *u8 p = (path as i64 + i) as *u8
+        if (is_sep(*p)) {
+            return p
+        }
+        i = i - 1
+    }
+    return 0 as *u8
+}
+
+// Copy basename of `path` into `out` (cap bytes). Returns length or -1.
+fn basename(*u8 path, *u8 out, i64 cap) -> i64 {
+    if (cap <= 0) {
+        return 0 - 1
+    }
+    *u8 sep = last_sep(path)
+    *u8 start = path
+    if (sep != 0 as *u8) {
+        start = (sep as i64 + 1) as *u8
+    }
+    i64 n = slen(start)
+    if (n >= cap) {
+        n = cap - 1
+    }
+    if (n > 0) {
+        memcpy(out, start, n as u64)
+    }
+    *u8 end = (out as i64 + n) as *u8
+    *end = 0
+    return n
+}
+
+// Copy dirname of `path` into `out` (cap bytes).
+// Returns length or -1. Root/empty cases return ".".
+fn dirname(*u8 path, *u8 out, i64 cap) -> i64 {
+    if (cap <= 0) {
+        return 0 - 1
+    }
+    *u8 sep = last_sep(path)
+    if (sep == 0 as *u8) {
+        if (cap < 2) { return 0 - 1 }
+        *out = 46
+        *u8 end = (out as i64 + 1) as *u8
+        *end = 0
+        return 1
+    }
+    i64 n = (sep as i64) - (path as i64)
+    if (n == 0) {
+        n = 1
+    }
+    if (n >= cap) {
+        n = cap - 1
+    }
+    if (n > 0) {
+        memcpy(out, path, n as u64)
+    }
+    *u8 end = (out as i64 + n) as *u8
+    *end = 0
+    return n
+}
+
+// Join `a` and `b` with '/' into `out` (cap bytes). Returns length or -1.
+fn join(*u8 a, *u8 b, *u8 out, i64 cap) -> i64 {
+    if (cap <= 0) {
+        return 0 - 1
+    }
+    i64 na = slen(a)
+    i64 nb = slen(b)
+    bool need_sep = true
+    if (na == 0) { need_sep = false }
+    if (nb == 0) { need_sep = false }
+    if (na > 0) {
+        *u8 last = (a as i64 + na - 1) as *u8
+        if (is_sep(*last)) { need_sep = false }
+    }
+    if (nb > 0) {
+        *u8 first = b
+        if (is_sep(*first)) { need_sep = false }
+    }
+    i64 total = na + nb
+    if (need_sep) { total = total + 1 }
+    if (total >= cap) {
+        return 0 - 1
+    }
+    if (na > 0) { memcpy(out, a, na as u64) }
+    i64 pos = na
+    if (need_sep) {
+        *u8 p = (out as i64 + pos) as *u8
+        *p = 47
+        pos = pos + 1
+    }
+    if (nb > 0) {
+        *u8 dst = (out as i64 + pos) as *u8
+        memcpy(dst, b, nb as u64)
+        pos = pos + nb
+    }
+    *u8 end = (out as i64 + pos) as *u8
+    *end = 0
+    return pos
+}

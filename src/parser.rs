@@ -22,6 +22,7 @@ pub enum Type {
     Array(usize, Box<Type>),
     Slice(Box<Type>),
     Struct(String),
+    App(String, Vec<Type>),
 }
 
 impl Type {
@@ -63,6 +64,7 @@ impl Type {
             Type::Array(n, inner) => format!("[{}]{}", n, inner.name()),
             Type::Slice(inner) => format!("[]{}", inner.name()),
             Type::Struct(name) => name.clone(),
+            Type::App(base, args) => format!("{}<{}>", base, args.iter().map(|a| a.name()).collect::<Vec<_>>().join(", ")),
         }
     }
     pub fn is_optional(&self) -> bool { matches!(self, Type::Opt(_)) }
@@ -88,7 +90,7 @@ pub enum Expr {
     Unary { op: UnOp, expr: Box<Expr>, span: Span },
     Binary { op: BinOp, left: Box<Expr>, right: Box<Expr>, span: Span },
     Group(Box<Expr>, Span),
-    Call { name: String, args: Vec<Expr>, span: Span },
+    Call { name: String, type_args: Vec<Type>, args: Vec<Expr>, span: Span },
     Field { expr: Box<Expr>, field: String, span: Span },
     ArrowField { expr: Box<Expr>, field: String, span: Span },
     Index { expr: Box<Expr>, index: Box<Expr>, span: Span },
@@ -96,7 +98,7 @@ pub enum Expr {
     AddrOf(Box<Expr>, Span),
     Deref(Box<Expr>, Span),
     Cast { expr: Box<Expr>, ty: Type, span: Span },
-    StructLit { name: String, fields: Vec<(String, Expr)>, span: Span },
+    StructLit { name: String, type_args: Vec<Type>, fields: Vec<(String, Expr)>, span: Span },
     Zero(Span),
 }
 impl Expr {
@@ -134,11 +136,11 @@ pub enum Stmt {
 #[derive(Debug, Clone)]
 pub struct Param { pub ty: Type, pub name: String, pub span: Span }
 #[derive(Debug, Clone)]
-pub struct Func { pub name: String, pub params: Vec<Param>, pub ret: Type, pub body: Vec<Stmt>, pub span: Span, pub no_mangle: bool, pub section: Option<String> }
+pub struct Func { pub name: String, pub type_params: Vec<String>, pub params: Vec<Param>, pub ret: Type, pub body: Vec<Stmt>, pub span: Span, pub no_mangle: bool, pub section: Option<String> }
 #[derive(Debug, Clone)]
 pub struct Field { pub ty: Type, pub name: String, pub span: Span }
 #[derive(Debug, Clone)]
-pub struct StructDef { pub name: String, pub fields: Vec<Field>, pub packed: bool, pub span: Span }
+pub struct StructDef { pub name: String, pub type_params: Vec<String>, pub fields: Vec<Field>, pub packed: bool, pub span: Span }
 #[derive(Debug, Clone)]
 pub struct ExternFunc { pub name: String, pub params: Vec<Param>, pub ret: Type, pub span: Span }
 #[derive(Debug, Clone)]
@@ -179,9 +181,45 @@ impl Parser {
                 break;
             }
         }
+        if *self.peek() == Tok::Lt {
+            // Generic type application: Name<T, U>
+            self.next();
+            let mut args = Vec::new();
+            if *self.peek() != Tok::Gt {
+                loop {
+                    args.push(self.parse_type()?);
+                    if self.eat(&Tok::Comma) { continue; }
+                    break;
+                }
+            }
+            self.expect(Tok::Gt, "`>`")?;
+            if args.is_empty() {
+                return Err(Diag::new("E132", format!("generic type `{}` needs at least one type argument", ty_name), self.peek_span()));
+            }
+            return Ok(Type::App(ty_name, args));
+        }
         if ty_name == "void" { return Ok(Type::Void); }
         if let Some(t)=Type::from_name(&ty_name) { return Ok(t); }
         Ok(Type::Struct(ty_name))
+    }
+
+    fn try_type_args(&mut self) -> Option<Vec<Type>> {
+        if *self.peek() != Tok::Lt { return None; }
+        let save = self.i;
+        self.next();
+        let mut args = Vec::new();
+        loop {
+            match self.parse_type() {
+                Ok(t) => args.push(t),
+                Err(_) => { self.i = save; return None; }
+            }
+            if self.eat(&Tok::Comma) { continue; }
+            if self.eat(&Tok::Gt) { break; }
+            self.i = save;
+            return None;
+        }
+        if args.is_empty() { self.i = save; return None; }
+        Some(args)
     }
 
     fn primary(&mut self) -> Result<Expr,Diag> {
@@ -194,18 +232,29 @@ impl Parser {
             Tok::Ident(ref s) if s=="false"=>Expr::Bool(false,t.span),
             Tok::Ident(ref s) if s=="null"=>Expr::Null(t.span),
             Tok::Ident(s)=>{
+                let mut type_args = Vec::new();
+                if *self.peek()==Tok::Lt {
+                    let save = self.i;
+                    if let Some(args) = self.try_type_args() {
+                        if *self.peek()==Tok::LParen || *self.peek()==Tok::LBrace {
+                            type_args = args;
+                        } else {
+                            self.i = save;
+                        }
+                    }
+                }
                 if *self.peek()==Tok::LParen {
                     self.next(); let mut args=Vec::new(); self.skip_newlines();
                     if *self.peek()!=Tok::RParen { args.push(self.expr()?); while self.eat(&Tok::Comma){ self.skip_newlines(); args.push(self.expr()?);} }
                     let close=self.expect(Tok::RParen, "`)`")?;
-                    Expr::Call{ name:s,args, span:Span{start:t.span.start,end:close.span.end} }
+                    Expr::Call{ name:s, type_args, args, span:Span{start:t.span.start,end:close.span.end} }
                 } else if *self.peek()==Tok::LBrace {
                     let is_struct = match self.toks.get(self.i+1).map(|x|&x.tok) { Some(Tok::RBrace)=>true, Some(Tok::Ident(_))=>matches!(self.toks.get(self.i+2).map(|x|&x.tok), Some(Tok::Colon)), _=>false };
                     if is_struct {
                         self.next(); let mut fields=Vec::new(); self.skip_newlines();
                         if *self.peek()!=Tok::RBrace { loop { let (fname,_)=self.ident()?; self.expect(Tok::Colon, "`:`")?; let val=self.expr()?; fields.push((fname,val)); if !self.eat(&Tok::Comma){break;} self.skip_newlines(); if *self.peek()==Tok::RBrace {break;} } }
                         let close=self.expect(Tok::RBrace,"`}`")?;
-                        Expr::StructLit{ name:s, fields, span:Span{start:t.span.start,end:close.span.end} }
+                        Expr::StructLit{ name:s, type_args, fields, span:Span{start:t.span.start,end:close.span.end} }
                     } else { Expr::Var(s,t.span) }
                 } else { Expr::Var(s,t.span) }
             }
@@ -231,7 +280,7 @@ impl Parser {
                         let base_name = Self::flatten_name(&e);
                         self.next(); let mut args=Vec::new(); self.skip_newlines(); if *self.peek()!=Tok::RParen { args.push(self.expr()?); while self.eat(&Tok::Comma){ self.skip_newlines(); args.push(self.expr()?);} } let close=self.expect(Tok::RParen, "`)`")?;
                         let span=Span{start:e.span().start,end:close.span.end};
-                        if let Some(base)=base_name { e=Expr::Call{name:format!("{}.{}", base, field), args, span}; } else { e=Expr::Call{name:field, args, span}; }
+                        if let Some(base)=base_name { e=Expr::Call{name:format!("{}.{}", base, field), type_args:Vec::new(), args, span}; } else { e=Expr::Call{name:field, type_args:Vec::new(), args, span}; }
                     } else { let span=Span{start:e.span().start,end:fspan.end}; e=Expr::Field{expr:Box::new(e), field, span}; } }
                 Tok::Arrow => { self.next(); let (field,fspan)=self.ident()?; let span=Span{start:e.span().start,end:fspan.end}; e=Expr::ArrowField{expr:Box::new(e), field, span}; }
                 Tok::LBracket => { self.next(); if self.eat(&Tok::Colon) { let end=self.expect(Tok::RBracket, "`]`")?; let span=Span{start:e.span().start,end:end.span.end}; e=Expr::Slice{expr:Box::new(e), span}; } else { let idx=self.expr()?; let end=self.expect(Tok::RBracket, "`]`")?; let span=Span{start:e.span().start,end:end.span.end}; e=Expr::Index{expr:Box::new(e), index:Box::new(idx), span}; } }
@@ -394,6 +443,76 @@ impl Parser {
             }
             return Ok(Stmt::Let{ty,name,span:nspan,value:Expr::Zero(nspan),volatile:false});
         }
+        // generic type declaration or explicit generic call statement: Name<T> var = ... / fn<T>(...)
+        if *self.peek()==Tok::Lt {
+            let save = self.i;
+            if let Some(type_args) = self.try_type_args() {
+                if let Tok::Ident(_) = self.peek() {
+                    let (name,nspan)=self.ident()?;
+                    if self.eat(&Tok::Assign) {
+                        let value=self.expr()?;
+                        let ty=Type::App(word,type_args);
+                        if let Some((else_bind, else_body, else_span)) = self.parse_else_handler()? { return Ok(Stmt::LetElse{ty,name,span:nspan,value,else_bind,else_body,else_span,volatile:false}); }
+                        return Ok(Stmt::Let{ty,name,span:nspan,value,volatile:false});
+                    }
+                    if matches!(self.peek(), Tok::Newline | Tok::RBrace) {
+                        let ty=Type::App(word,type_args);
+                        return Ok(Stmt::Let{ty,name,span:nspan,value:Expr::Zero(nspan),volatile:false});
+                    }
+                } else if *self.peek()==Tok::LParen {
+                    self.next(); let mut args=Vec::new(); self.skip_newlines();
+                    if *self.peek()!=Tok::RParen { args.push(self.expr()?); while self.eat(&Tok::Comma){ self.skip_newlines(); args.push(self.expr()?);} }
+                    let close=self.expect(Tok::RParen,"`)`")?;
+                    let e=Expr::Call{name:word,type_args,args,span:Span{start:span.start,end:close.span.end}};
+                    if let Some((else_bind, else_body, else_span)) = self.parse_else_handler()? { return Ok(Stmt::CallElse{call:e,else_bind,else_body,else_span}); }
+                    return Ok(Stmt::ExprStmt(e));
+                }
+            }
+            self.i = save;
+        }
+        // qualified/user-defined type name: Name var = ... / alias.Type var = ...
+        if *self.peek()==Tok::Dot && matches!(self.toks.get(self.i+1).map(|t|&t.tok), Some(Tok::Ident(_))) {
+            // Maybe module-qualified type declaration: alias.Type name = expr
+            let save = self.i;
+            let mut ty_name = word.clone();
+            let mut ok = true;
+            while *self.peek()==Tok::Dot {
+                if matches!(self.toks.get(self.i+1).map(|t|&t.tok), Some(Tok::Ident(_))) {
+                    self.next();
+                    let (part,_) = self.ident()?;
+                    ty_name.push('.');
+                    ty_name.push_str(&part);
+                } else { ok = false; break; }
+            }
+            if ok {
+                // optional generic args on qualified type
+                let mut ty = if *self.peek()==Tok::Lt {
+                    if let Some(type_args)=self.try_type_args() { Type::App(ty_name.clone(), type_args) } else { Type::Struct(ty_name.clone()) }
+                } else {
+                    Type::Struct(ty_name.clone())
+                };
+                if let Tok::Ident(name) = self.peek().clone() {
+                    if name!="true" && name!="false" && Type::from_name(&name).is_none() {
+                        // `Type name = ...` or `Type name` (zero init)
+                        if self.toks.get(self.i+1).map(|t|&t.tok)==Some(&Tok::Assign) {
+                            let (name,nspan)=self.ident()?; self.expect(Tok::Assign,"`=`")?; let value=self.expr()?;
+                            if let Type::App(..)=ty { /* keep */ } else { ty = Type::Struct(ty_name.clone()); }
+                            if let Some((else_bind, else_body, else_span)) = self.parse_else_handler()? { return Ok(Stmt::LetElse{ty,name,span:nspan,value,else_bind,else_body,else_span,volatile:false}); }
+                            return Ok(Stmt::Let{ty,name,span:nspan,value,volatile:false});
+                        }
+                        if matches!(self.toks.get(self.i+1).map(|t|&t.tok), Some(Tok::Newline) | Some(Tok::RBrace)) {
+                            let (name,nspan)=self.ident()?;
+                            if let Type::App(..)=ty { /* keep */ } else { ty = Type::Struct(ty_name.clone()); }
+                            return Ok(Stmt::Let{ty,name,span:nspan,value:Expr::Zero(nspan),volatile:false});
+                        }
+                    }
+                }
+                // Not a type declaration; restore and let postfix/field handling below run.
+                self.i = save;
+            } else {
+                self.i = save;
+            }
+        }
         // user-defined type / struct type name: Name var = ...
         if matches!(self.peek(), Tok::Ident(_)) && !matches!(self.peek(), Tok::Ident(s) if s=="true"||s=="false") {
             // could be `ServerConfig cfg = ...` (struct type)
@@ -409,7 +528,7 @@ impl Parser {
             }
         }
         if let Some(op)=Self::assign_op(self.peek()) { self.next(); let value=self.expr()?; return Ok(Stmt::Assign{name:word,span,op,value}); }
-        if *self.peek()==Tok::LParen { self.next(); let mut args=Vec::new(); self.skip_newlines(); if *self.peek()!=Tok::RParen { args.push(self.expr()?); while self.eat(&Tok::Comma){ self.skip_newlines(); args.push(self.expr()?);} } let close=self.expect(Tok::RParen,"`)`")?; let e=Expr::Call{name:word,args,span:Span{start:span.start,end:close.span.end}}; if let Some((else_bind, else_body, else_span)) = self.parse_else_handler()? { return Ok(Stmt::CallElse{call:e,else_bind,else_body,else_span}); } return Ok(Stmt::ExprStmt(e)); }
+        if *self.peek()==Tok::LParen { self.next(); let mut args=Vec::new(); self.skip_newlines(); if *self.peek()!=Tok::RParen { args.push(self.expr()?); while self.eat(&Tok::Comma){ self.skip_newlines(); args.push(self.expr()?);} } let close=self.expect(Tok::RParen,"`)`")?; let e=Expr::Call{name:word,type_args:Vec::new(),args,span:Span{start:span.start,end:close.span.end}}; if let Some((else_bind, else_body, else_span)) = self.parse_else_handler()? { return Ok(Stmt::CallElse{call:e,else_bind,else_body,else_span}); } return Ok(Stmt::ExprStmt(e)); }
         // could be field assignment like p.port = ... or p->port = ... (parsed as expr target above is better, but we already consumed ident)
         // reconstruct: treat as var then postfix? too late.
         // Handle ident.field / ident->field assignment by backing up not possible.
@@ -423,7 +542,7 @@ impl Parser {
                             let base_name = Self::flatten_name(&e);
                             self.next(); let mut args=Vec::new(); self.skip_newlines(); if *self.peek()!=Tok::RParen { args.push(self.expr()?); while self.eat(&Tok::Comma){ self.skip_newlines(); args.push(self.expr()?);} } let close=self.expect(Tok::RParen, "`)`")?;
                             let sp=Span{start:e.span().start,end:close.span.end};
-                            if let Some(base)=base_name { e=Expr::Call{name:format!("{}.{}", base, field), args, span:sp}; } else { e=Expr::Call{name:field, args, span:sp}; }
+                            if let Some(base)=base_name { e=Expr::Call{name:format!("{}.{}", base, field), type_args:Vec::new(), args, span:sp}; } else { e=Expr::Call{name:field, type_args:Vec::new(), args, span:sp}; }
                         } else { let sp=Span{start:e.span().start,end:fspan.end}; e=Expr::Field{expr:Box::new(e), field, span:sp}; }
                     }
                     Tok::Arrow => { self.next(); let (field,fspan)=self.ident()?; let sp=Span{start:e.span().start,end:fspan.end}; e=Expr::ArrowField{expr:Box::new(e), field, span:sp}; }
@@ -470,11 +589,25 @@ impl Parser {
 
     fn func(&mut self)->Result<Func,Diag>{
         let start=self.peek_span(); let (kw,kw_span)=self.ident()?; if kw!="fn" { return Err(Diag::new("E010","expected `fn`", kw_span)); }
-        let (name,_)=self.ident()?; self.expect(Tok::LParen,"`(`")?; let mut params=Vec::new(); self.skip_newlines();
+        let (name,_)=self.ident()?;
+        let mut type_params=Vec::new();
+        if self.eat(&Tok::Lt) {
+            if *self.peek()!=Tok::Gt {
+                loop {
+                    let (p,_)=self.ident()?;
+                    if type_params.contains(&p) { return Err(Diag::new("E130", format!("duplicate generic parameter `{}`", p), self.peek_span())); }
+                    type_params.push(p);
+                    if self.eat(&Tok::Comma) { continue; }
+                    break;
+                }
+            }
+            self.expect(Tok::Gt, "`>`")?;
+        }
+        self.expect(Tok::LParen,"`(`")?; let mut params=Vec::new(); self.skip_newlines();
         if *self.peek()!=Tok::RParen { loop { let ty=self.parse_type()?; let (pname,pspan)=self.ident()?; params.push(Param{ty,name:pname,span:pspan}); if !self.eat(&Tok::Comma){break;} self.skip_newlines(); } }
         self.expect(Tok::RParen,"`)`")?; let ret = if self.eat(&Tok::Arrow) { self.parse_type()? } else { Type::Void };
         let body=self.block()?; let end=self.toks[self.i.saturating_sub(1)].span;
-        Ok(Func{name,params,ret,body,span:Span{start:start.start,end:end.end}, no_mangle:false, section:None})
+        Ok(Func{name,type_params,params,ret,body,span:Span{start:start.start,end:end.end}, no_mangle:false, section:None})
     }
 
     fn parse_extern(&mut self)->Result<Vec<ExternFunc>,Diag>{
@@ -621,9 +754,23 @@ pub fn parse(toks: Vec<Token>) -> Result<Program, Diag> {
 impl Parser {
     fn parse_struct_with_packed(&mut self, packed: bool) -> Result<StructDef,Diag> {
         let start=self.peek_span(); let (kw,kw_span)=self.ident()?; if kw!="struct" { return Err(Diag::new("E010","expected `struct`", kw_span)); }
-        let (name,_)=self.ident()?; self.expect(Tok::LBrace,"`{`")?; let mut fields=Vec::new();
+        let (name,_)=self.ident()?;
+        let mut type_params=Vec::new();
+        if self.eat(&Tok::Lt) {
+            if *self.peek()!=Tok::Gt {
+                loop {
+                    let (p,_)=self.ident()?;
+                    if type_params.contains(&p) { return Err(Diag::new("E130", format!("duplicate generic parameter `{}`", p), self.peek_span())); }
+                    type_params.push(p);
+                    if self.eat(&Tok::Comma) { continue; }
+                    break;
+                }
+            }
+            self.expect(Tok::Gt, "`>`")?;
+        }
+        self.expect(Tok::LBrace,"`{`")?; let mut fields=Vec::new();
         loop { self.skip_newlines(); if *self.peek()==Tok::RBrace { break; } let ty=self.parse_type()?; let (fname,fspan)=self.ident()?; fields.push(Field{ty,name:fname,span:fspan}); if !matches!(self.peek(), Tok::Newline|Tok::RBrace) { return Err(Diag::new("E015","expected a new line", self.peek_span())); } self.skip_newlines(); }
         self.expect(Tok::RBrace,"`}`")?; let end=self.toks[self.i.saturating_sub(1)].span;
-        Ok(StructDef{name,fields,packed,span:Span{start:start.start,end:end.end}})
+        Ok(StructDef{name,type_params,fields,packed,span:Span{start:start.start,end:end.end}})
     }
 }

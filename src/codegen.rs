@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use crate::diag::{Diag, Span};
 use crate::lexer::Part;
 use crate::parser::{AssignOp, BinOp, Expr, Func, Program, Stmt, Type, UnOp};
@@ -14,6 +14,7 @@ fn llvm(ty: &Type) -> String {
         Type::Void => "void".into(),
         Type::Opt(inner) => llvm(inner),
         Type::Err(inner) => llvm(inner),
+        Type::App(_, _) => "ptr".into(),
     }
 }
 fn is_int(ty:&Type)->bool{ ty.is_int() }
@@ -26,7 +27,23 @@ fn align_of(ty:&Type)->usize{
         Type::I64|Type::U64|Type::Isize|Type::Usize|Type::Str|Type::Ptr(_)|Type::Array(_,_)|Type::Slice(_)|Type::Struct(_) => 8,
         Type::Opt(inner) => align_of(inner),
         Type::Err(_) => 8,
+        Type::App(_, _) => 8,
         Type::Void => 1,
+    }
+}
+fn type_mangle(ty:&Type)->String{
+    match ty {
+        Type::I32=>"i32".into(), Type::I64=>"i64".into(), Type::I8=>"i8".into(), Type::I16=>"i16".into(),
+        Type::U8=>"u8".into(), Type::U16=>"u16".into(), Type::U32=>"u32".into(), Type::U64=>"u64".into(),
+        Type::Usize=>"usize".into(), Type::Isize=>"isize".into(), Type::Bool=>"bool".into(), Type::Str=>"str".into(),
+        Type::Void=>"void".into(),
+        Type::Ptr(inner)=>format!("ptr_{}", type_mangle(inner)),
+        Type::Opt(inner)=>format!("opt_{}", type_mangle(inner)),
+        Type::Err(inner)=>format!("err_{}", type_mangle(inner)),
+        Type::Array(n,inner)=>format!("arr{}_{}", n, type_mangle(inner)),
+        Type::Slice(inner)=>format!("slice_{}", type_mangle(inner)),
+        Type::Struct(n)=>n.chars().map(|c| if c.is_ascii_alphanumeric() || c=='_' { c } else { '_' }).collect(),
+        Type::App(base,args)=>format!("{}${}", base, args.iter().map(type_mangle).collect::<Vec<_>>().join("$")),
     }
 }
 
@@ -55,6 +72,13 @@ struct Gen {
     // for scopes above the nearest boundary but do not cross it.
     loop_defer_boundaries: Vec<usize>,
     freestanding: bool,
+    generic_funcs: HashMap<String, Func>,
+    struct_templates: HashMap<String, crate::parser::StructDef>,
+    struct_instances: HashMap<String, String>,
+    struct_key_args: HashMap<String, (String, Vec<Type>)>,
+    struct_resolving: HashSet<String>,
+    func_instances: HashMap<String, String>,
+    pending_funcs: Vec<Func>,
 }
 
 impl Gen {
@@ -116,22 +140,299 @@ impl Gen {
     fn struct_llvm_type(&self, name:&str)->String{
         if let Some(si)=self.structs.get(name){ let fields:Vec<String>=si.fields.iter().map(|(_,t)| llvm(t)).collect(); format!("{{ {} }}", fields.join(", ")) } else { "ptr".into() }
     }
+    fn struct_key_for_type(&self, ty:&Type)->Option<String>{
+        match ty {
+            Type::Struct(n)=>Some(n.clone()),
+            Type::App(base,args)=>Some(self.app_struct_key(base,args)),
+            _=>None,
+        }
+    }
+    fn app_struct_key(&self, base:&str, args:&[Type])->String{
+        format!("{}${}", base, args.iter().map(|a| self.mangle_resolved(a)).collect::<Vec<_>>().join("$"))
+    }
+    fn mangle_resolved(&self, ty:&Type)->String{
+        match ty {
+            Type::App(base,args)=>self.app_struct_key(base,args),
+            Type::Ptr(i)=>format!("ptr_{}", self.mangle_resolved(i)),
+            Type::Opt(i)=>format!("opt_{}", self.mangle_resolved(i)),
+            Type::Err(i)=>format!("err_{}", self.mangle_resolved(i)),
+            Type::Array(n,i)=>format!("arr{}_{}", n, self.mangle_resolved(i)),
+            Type::Slice(i)=>format!("slice_{}", self.mangle_resolved(i)),
+            _=>type_mangle(ty),
+        }
+    }
     fn llvm_for_alloca(&self, ty:&Type)->String{
-        match ty { Type::Struct(n)=>self.struct_llvm_type(n), Type::Array(n,inner)=>format!("[{} x {}]", n, llvm(inner)), _=>llvm(ty) }
+        match ty {
+            Type::Struct(n)=>self.struct_llvm_type(n),
+            Type::App(base,args)=>{ let k=self.app_struct_key(base,args); self.struct_llvm_type(&k) },
+            Type::Array(n,inner)=>format!("[{} x {}]", n, llvm(inner)),
+            _=>llvm(ty)
+        }
     }
     fn abi_type(&self, ty:&Type)->String{
-        match ty { Type::Struct(n)=>self.struct_llvm_type(n), Type::Void=>"void".into(), Type::Err(inner)=>self.err_result_llvm(inner), _=>llvm(ty) }
+        match ty {
+            Type::Struct(n)=>self.struct_llvm_type(n),
+            Type::App(base,args)=>{ let k=self.app_struct_key(base,args); self.struct_llvm_type(&k) },
+            Type::Void=>"void".into(),
+            Type::Err(inner)=>self.err_result_llvm(inner),
+            _=>llvm(ty)
+        }
     }
     fn err_result_llvm(&self, inner:&Type)->String{
         if *inner==Type::Void { "{ i1, i32, ptr }".into() } else { format!("{{ i1, {}, i32, ptr }}", self.abi_type(inner)) }
     }
     fn alloca(&mut self,ty:&Type)->String{ let p=self.fresh("%v"); let t=self.llvm_for_alloca(ty); self.line(format!("{} = alloca {}", p, t)); p }
 
+    fn subst_type(ty:&Type, map:&HashMap<String,Type>)->Type{
+        match ty {
+            Type::Struct(n)=>map.get(n).cloned().unwrap_or_else(|| ty.clone()),
+            Type::Ptr(i)=>Type::Ptr(Box::new(Self::subst_type(i,map))),
+            Type::Opt(i)=>Type::Opt(Box::new(Self::subst_type(i,map))),
+            Type::Err(i)=>Type::Err(Box::new(Self::subst_type(i,map))),
+            Type::Array(n,i)=>Type::Array(*n,Box::new(Self::subst_type(i,map))),
+            Type::Slice(i)=>Type::Slice(Box::new(Self::subst_type(i,map))),
+            Type::App(base,args)=>Type::App(base.clone(), args.iter().map(|a| Self::subst_type(a,map)).collect()),
+            _=>ty.clone(),
+        }
+    }
+    fn unify_pattern(&self, pattern:&Type, actual:&Type, params:&[String], map:&mut HashMap<String,Type>, span:Span)->Result<(),Diag>{
+        match pattern {
+            Type::Struct(n) if params.contains(n) => {
+                if let Some(prev)=map.get(n) {
+                    if prev != actual {
+                        return Err(Diag::new("E130", format!("generic parameter `{}` inferred as both `{}` and `{}`", n, prev.name(), actual.name()), span)
+                            .with_help("use explicit type arguments if the types are intentional"));
+                    }
+                } else {
+                    map.insert(n.clone(), actual.clone());
+                }
+                Ok(())
+            }
+            Type::Ptr(p)=>match actual { Type::Ptr(a)=>self.unify_pattern(p,a,params,map,span), _=>Ok(()) },
+            Type::Opt(p)=>match actual { Type::Opt(a)=>self.unify_pattern(p,a,params,map,span), _=>Ok(()) },
+            Type::Err(p)=>match actual { Type::Err(a)=>self.unify_pattern(p,a,params,map,span), _=>Ok(()) },
+            Type::Slice(p)=>match actual { Type::Slice(a)=>self.unify_pattern(p,a,params,map,span), _=>Ok(()) },
+            Type::Array(n,p)=>match actual { Type::Array(m,a) if n==m=>self.unify_pattern(p,a,params,map,span), _=>Ok(()) },
+            Type::App(b,args)=>{
+                let actual_parts: Option<(String, Vec<Type>)> = match actual {
+                    Type::App(ab,aargs)=>(ab==b).then(|| (ab.clone(), aargs.clone())),
+                    Type::Struct(key)=>self.struct_key_args.get(key).and_then(|(ab,aargs)| (ab==b).then(|| (ab.clone(), aargs.clone()))),
+                    _=>None,
+                };
+                if let Some((_, aargs)) = actual_parts {
+                    if args.len()==aargs.len() {
+                        for (p,a) in args.iter().zip(aargs.iter()) { self.unify_pattern(p,a,params,map,span)?; }
+                    }
+                }
+                Ok(())
+            },
+            _=>Ok(()),
+        }
+    }
+    fn literal_default_type(e:&Expr)->Option<Type>{
+        match e {
+            Expr::Int(..)=>Some(Type::I32),
+            Expr::Bool(..)=>Some(Type::Bool),
+            Expr::Char(..)=>Some(Type::U8),
+            Expr::Str(..)=>Some(Type::Str),
+            Expr::Group(inner,_)=>Self::literal_default_type(inner),
+            Expr::Unary{op:UnOp::Neg,expr,..}=>Self::literal_default_type(expr),
+            _=>None,
+        }
+    }
+    fn infer_generic_map(&mut self, gf:&Func, explicit:&[Type], args:&[Expr], hint:&Option<Type>, span:Span)->Result<HashMap<String,Type>,Diag>{
+        if !explicit.is_empty() && explicit.len()!=gf.type_params.len() {
+            return Err(Diag::new("E131", format!("function `{}` expects {} type argument(s), found {}", gf.name, gf.type_params.len(), explicit.len()), span)
+                .with_help(format!("write `{}<{}>(...)` with the right number of type arguments", gf.name, gf.type_params.join(", "))));
+        }
+        let mut map=HashMap::new();
+        if !explicit.is_empty() {
+            for (p,t) in gf.type_params.iter().zip(explicit.iter()) { map.insert(p.clone(), t.clone()); }
+        }
+        if let Some(h)=hint {
+            self.unify_pattern(&gf.ret,h,&gf.type_params,&mut map,span)?;
+        }
+        for (p,arg) in gf.params.iter().zip(args.iter()) {
+            if let Some(actual)=self.expr_type(arg)? {
+                self.unify_pattern(&p.ty,&actual,&gf.type_params,&mut map,span)?;
+            } else if let Type::Struct(n)=&p.ty {
+                if gf.type_params.contains(n) && !map.contains_key(n) {
+                    if let Some(dt)=Self::literal_default_type(arg) { map.insert(n.clone(),dt); }
+                }
+            }
+        }
+        for tp in &gf.type_params {
+            if !map.contains_key(tp) {
+                return Err(Diag::new("E130", format!("cannot infer generic type parameter `{}` for `{}`", tp, gf.name), span)
+                    .with_help(format!("provide it explicitly, e.g. `{}<...>(...)`", gf.name)));
+            }
+        }
+        Ok(map)
+    }
+    fn rewrite_type(&mut self, ty:&Type, map:&HashMap<String,Type>)->Result<Type,Diag>{
+        let sub=Self::subst_type(ty,map);
+        self.resolve_type(&sub)
+    }
+    fn resolve_type(&mut self, ty:&Type)->Result<Type,Diag>{
+        match ty {
+            Type::App(base,args)=>{
+                let mut rargs=Vec::new();
+                for a in args { rargs.push(self.resolve_type(a)?); }
+                let key=self.instantiate_struct(base,&rargs)?;
+                Ok(Type::Struct(key))
+            }
+            Type::Ptr(i)=>Ok(Type::Ptr(Box::new(self.resolve_type(i)?))),
+            Type::Opt(i)=>Ok(Type::Opt(Box::new(self.resolve_type(i)?))),
+            Type::Err(i)=>Ok(Type::Err(Box::new(self.resolve_type(i)?))),
+            Type::Array(n,i)=>Ok(Type::Array(*n,Box::new(self.resolve_type(i)?))),
+            Type::Slice(i)=>Ok(Type::Slice(Box::new(self.resolve_type(i)?))),
+            _=>Ok(ty.clone()),
+        }
+    }
+    fn resolve_type_preview(&self, ty:&Type)->Type{
+        match ty {
+            Type::App(base,args)=>{
+                let rargs:Vec<Type>=args.iter().map(|a| self.resolve_type_preview(a)).collect();
+                Type::Struct(self.app_struct_key(base,&rargs))
+            }
+            Type::Ptr(i)=>Type::Ptr(Box::new(self.resolve_type_preview(i))),
+            Type::Opt(i)=>Type::Opt(Box::new(self.resolve_type_preview(i))),
+            Type::Err(i)=>Type::Err(Box::new(self.resolve_type_preview(i))),
+            Type::Array(n,i)=>Type::Array(*n,Box::new(self.resolve_type_preview(i))),
+            Type::Slice(i)=>Type::Slice(Box::new(self.resolve_type_preview(i))),
+            _=>ty.clone(),
+        }
+    }
+    fn preview_type(&self, ty:&Type, map:&HashMap<String,Type>)->Type{
+        let sub=Self::subst_type(ty,map);
+        self.resolve_type_preview(&sub)
+    }
+    fn instantiate_struct(&mut self, base:&str, args:&[Type])->Result<String,Diag>{
+        let tmpl=self.struct_templates.get(base).cloned().ok_or_else(|| {
+            if self.structs.contains_key(base) {
+                Diag::new("E131", format!("struct `{}` is not generic", base), Span{start:0,end:0})
+            } else {
+                Diag::new("E101", format!("unknown struct `{}`", base), Span{start:0,end:0})
+            }
+        })?;
+        if tmpl.type_params.len()!=args.len() {
+            return Err(Diag::new("E131", format!("struct `{}` expects {} type argument(s), found {}", base, tmpl.type_params.len(), args.len()), tmpl.span)
+                .with_help(format!("write `{}<{}>`", base, tmpl.type_params.join(", "))));
+        }
+        let key=self.app_struct_key(base,args);
+        if self.struct_instances.contains_key(&key) || self.structs.contains_key(&key) {
+            return Ok(key);
+        }
+        if !self.struct_resolving.insert(key.clone()) {
+            return Err(Diag::new("E133", format!("recursive generic struct `{}` is not supported yet", base), tmpl.span)
+                .with_help("use a raw pointer and a concrete struct instead"));
+        }
+        let mut map=HashMap::new();
+        for (p,a) in tmpl.type_params.iter().zip(args.iter()) { map.insert(p.clone(),a.clone()); }
+        let mut fields=Vec::new();
+        for f in &tmpl.fields {
+            let ty=self.rewrite_type(&f.ty,&map)?;
+            fields.push((f.name.clone(),ty));
+        }
+        self.struct_resolving.remove(&key);
+        self.structs.insert(key.clone(), StructInfo{name:key.clone(),fields});
+        self.struct_instances.insert(key.clone(),key.clone());
+        self.struct_key_args.insert(key.clone(),(base.to_string(),args.to_vec()));
+        Ok(key)
+    }
+    fn rewrite_expr_types(&mut self, e:&Expr, map:&HashMap<String,Type>)->Result<Expr,Diag>{
+        Ok(match e {
+            Expr::Int(..)|Expr::Bool(..)|Expr::Char(..)|Expr::Str(..)|Expr::Var(..)|Expr::Null(..)|Expr::Zero(..)=>e.clone(),
+            Expr::Group(inner,sp)=>Expr::Group(Box::new(self.rewrite_expr_types(inner,map)?),*sp),
+            Expr::Unary{op,expr,span}=>Expr::Unary{op:*op,expr:Box::new(self.rewrite_expr_types(expr,map)?),span:*span},
+            Expr::Binary{op,left,right,span}=>Expr::Binary{op:*op,left:Box::new(self.rewrite_expr_types(left,map)?),right:Box::new(self.rewrite_expr_types(right,map)?),span:*span},
+            Expr::Call{name,type_args,args,span}=>{
+                let mut targs=Vec::new();
+                for t in type_args { targs.push(self.rewrite_type(t,map)?); }
+                let mut rargs=Vec::new();
+                for a in args { rargs.push(self.rewrite_expr_types(a,map)?); }
+                Expr::Call{name:name.clone(),type_args:targs,args:rargs,span:*span}
+            }
+            Expr::Field{expr,field,span}=>Expr::Field{expr:Box::new(self.rewrite_expr_types(expr,map)?),field:field.clone(),span:*span},
+            Expr::ArrowField{expr,field,span}=>Expr::ArrowField{expr:Box::new(self.rewrite_expr_types(expr,map)?),field:field.clone(),span:*span},
+            Expr::Index{expr,index,span}=>Expr::Index{expr:Box::new(self.rewrite_expr_types(expr,map)?),index:Box::new(self.rewrite_expr_types(index,map)?),span:*span},
+            Expr::Slice{expr,span}=>Expr::Slice{expr:Box::new(self.rewrite_expr_types(expr,map)?),span:*span},
+            Expr::AddrOf(inner,span)=>Expr::AddrOf(Box::new(self.rewrite_expr_types(inner,map)?),*span),
+            Expr::Deref(inner,span)=>Expr::Deref(Box::new(self.rewrite_expr_types(inner,map)?),*span),
+            Expr::Cast{expr,ty,span}=>Expr::Cast{expr:Box::new(self.rewrite_expr_types(expr,map)?),ty:self.rewrite_type(ty,map)?,span:*span},
+            Expr::StructLit{name,type_args,fields,span}=>{
+                let mut rargs=Vec::new();
+                for t in type_args { rargs.push(self.rewrite_type(t,map)?); }
+                let mut rfields=Vec::new();
+                for (n,v) in fields { rfields.push((n.clone(),self.rewrite_expr_types(v,map)?)); }
+                if !rargs.is_empty() {
+                    let key=self.instantiate_struct(name,&rargs).map_err(|d| Diag::new(d.code, d.msg, *span).with_help(d.help.unwrap_or_default()))?;
+                    Expr::StructLit{name:key,type_args:Vec::new(),fields:rfields,span:*span}
+                } else {
+                    Expr::StructLit{name:name.clone(),type_args:Vec::new(),fields:rfields,span:*span}
+                }
+            }
+        })
+    }
+    fn rewrite_stmt_types(&mut self, st:&Stmt, map:&HashMap<String,Type>)->Result<Stmt,Diag>{
+        Ok(match st {
+            Stmt::Let{ty,name,span,value,volatile}=>Stmt::Let{ty:self.rewrite_type(ty,map)?,name:name.clone(),span:*span,value:self.rewrite_expr_types(value,map)?,volatile:*volatile},
+            Stmt::LetElse{ty,name,span,value,else_bind,else_body,else_span,volatile}=>{
+                let mut eb=Vec::new(); for s in else_body { eb.push(self.rewrite_stmt_types(s,map)?); }
+                Stmt::LetElse{ty:self.rewrite_type(ty,map)?,name:name.clone(),span:*span,value:self.rewrite_expr_types(value,map)?,else_bind:else_bind.clone(),else_body:eb,else_span:*else_span,volatile:*volatile}
+            }
+            Stmt::Assign{name,span,op,value}=>Stmt::Assign{name:name.clone(),span:*span,op:*op,value:self.rewrite_expr_types(value,map)?},
+            Stmt::AssignTarget{target,value}=>Stmt::AssignTarget{target:self.rewrite_expr_types(target,map)?,value:self.rewrite_expr_types(value,map)?},
+            Stmt::Print{args,newline}=>{ let mut ra=Vec::new(); for a in args { ra.push(self.rewrite_expr_types(a,map)?); } Stmt::Print{args:ra,newline:*newline} }
+            Stmt::Return(e,span)=>Stmt::Return(match e { Some(x)=>Some(self.rewrite_expr_types(x,map)?), None=>None },*span),
+            Stmt::CallElse{call,else_bind,else_body,else_span}=>{
+                let mut eb=Vec::new(); for s in else_body { eb.push(self.rewrite_stmt_types(s,map)?); }
+                Stmt::CallElse{call:self.rewrite_expr_types(call,map)?,else_bind:else_bind.clone(),else_body:eb,else_span:*else_span}
+            }
+            Stmt::If{cond,then_body,else_body}=>{
+                let mut tb=Vec::new(); for s in then_body { tb.push(self.rewrite_stmt_types(s,map)?); }
+                let mut eb=Vec::new(); for s in else_body { eb.push(self.rewrite_stmt_types(s,map)?); }
+                Stmt::If{cond:self.rewrite_expr_types(cond,map)?,then_body:tb,else_body:eb}
+            }
+            Stmt::While{cond,body}=>{ let mut b=Vec::new(); for s in body { b.push(self.rewrite_stmt_types(s,map)?); } Stmt::While{cond:self.rewrite_expr_types(cond,map)?,body:b} }
+            Stmt::For{init,cond,step,body}=>{
+                let mut b=Vec::new(); for s in body { b.push(self.rewrite_stmt_types(s,map)?); }
+                Stmt::For{init:Box::new(self.rewrite_stmt_types(init,map)?),cond:self.rewrite_expr_types(cond,map)?,step:Box::new(self.rewrite_stmt_types(step,map)?),body:b}
+            }
+            Stmt::Break(sp)=>Stmt::Break(*sp),
+            Stmt::Continue(sp)=>Stmt::Continue(*sp),
+            Stmt::Defer(inner)=>Stmt::Defer(Box::new(self.rewrite_stmt_types(inner,map)?)),
+            Stmt::DeferBlock(body)=>{ let mut b=Vec::new(); for s in body { b.push(self.rewrite_stmt_types(s,map)?); } Stmt::DeferBlock(b) }
+            Stmt::Write{target,value}=>Stmt::Write{target:self.rewrite_expr_types(target,map)?,value:self.rewrite_expr_types(value,map)?},
+            Stmt::Fail(e,span)=>Stmt::Fail(self.rewrite_expr_types(e,map)?,*span),
+            Stmt::ExprStmt(e)=>Stmt::ExprStmt(self.rewrite_expr_types(e,map)?),
+        })
+    }
+    fn lower_func(&mut self, f:&Func, map:&HashMap<String,Type>)->Result<Func,Diag>{
+        let mut params=Vec::new();
+        for p in &f.params { params.push(crate::parser::Param{ty:self.rewrite_type(&p.ty,map)?,name:p.name.clone(),span:p.span}); }
+        let ret=self.rewrite_type(&f.ret,map)?;
+        let mut body=Vec::new();
+        for st in &f.body { body.push(self.rewrite_stmt_types(st,map)?); }
+        Ok(Func{name:f.name.clone(),type_params:Vec::new(),params,ret,body,span:f.span,no_mangle:f.no_mangle,section:f.section.clone()})
+    }
+    fn instantiate_func(&mut self, base:&str, map:&HashMap<String,Type>)->Result<String,Diag>{
+        let gf=self.generic_funcs.get(base).cloned().ok_or_else(|| Diag::new("E101", format!("unknown generic function `{}`", base), Span{start:0,end:0}))?;
+        let args:Vec<Type>=gf.type_params.iter().map(|p| map[p].clone()).collect();
+        let name=format!("{}${}", base, args.iter().map(|a| self.mangle_resolved(a)).collect::<Vec<_>>().join("$"));
+        if let Some(existing)=self.func_instances.get(&name) { return Ok(existing.clone()); }
+        let mut inst=self.lower_func(&gf,map)?;
+        inst.name=name.clone();
+        self.funcs.insert(name.clone(), FnSig{params:inst.params.iter().map(|p|p.ty.clone()).collect(), ret:inst.ret.clone()});
+        self.func_instances.insert(name.clone(), name.clone());
+        self.pending_funcs.push(inst);
+        Ok(name)
+    }
     fn mismatch(want:&Type, got:&str, span:Span)->Diag{ Diag::new("E102", format!("type mismatch: expected `{}`, found {}", want.name(), got), span) }
     fn int_fits(ty:&Type,n:i128)->bool{ match ty { Type::I32=>i32::try_from(n).is_ok(), Type::I64|Type::Isize|Type::Usize=>i64::try_from(n).is_ok(), Type::I8=>i8::try_from(n).is_ok(), Type::I16=>i16::try_from(n).is_ok(), Type::U8=>u8::try_from(n).is_ok(), Type::U16=>u16::try_from(n).is_ok(), Type::U32=>u32::try_from(n).is_ok(), Type::U64=>u64::try_from(n).is_ok(), _=>false } }
     fn int_literal(&self,n:i128,ty:&Type,span:Span)->Result<String,Diag>{ if !is_int(ty) { return Err(Self::mismatch(ty, "a number", span)); } if !Self::int_fits(ty,n){ return Err(Diag::new("E103", format!("number out of range for `{}`", ty.name()), span)); } Ok(n.to_string()) }
 
-    fn expr_type(&self,e:&Expr)->Result<Option<Type>,Diag>{
+    fn expr_type(&mut self,e:&Expr)->Result<Option<Type>,Diag>{
         Ok(match e {
             Expr::Int(..)=>None,
             Expr::Bool(..)=>Some(Type::Bool),
@@ -148,15 +449,41 @@ impl Gen {
                 BinOp::NullCoalesce => { let l=self.expr_type(left)?; if matches!(l, Some(Type::Err(_))) { return Err(Diag::new("E120", "`??` cannot handle a fallible `!T` value", left.span()).with_help("handle errors with `else` / `else err` instead")); } l.and_then(|t| t.inner().cloned()) }
                 _=>Some(Type::Bool)
             },
-            Expr::Call{name,span,..}=>{ let sig=self.funcs.get(name).ok_or_else(|| Diag::new("E101", format!("undeclared function `{}`",name), *span))?; if sig.ret==Type::Void {None} else {Some(sig.ret.clone())} }
+            Expr::Call{name,type_args,args,span}=>{
+                if let Some(gf)=self.generic_funcs.get(name).cloned() {
+                    let map=self.infer_generic_map(&gf,type_args,args,&None,*span)?;
+                    let ret=self.preview_type(&gf.ret,&map);
+                    if ret==Type::Void {None} else {Some(ret)}
+                } else {
+                    if !type_args.is_empty() {
+                        return Err(Diag::new("E131", format!("function `{}` is not generic", name), *span)
+                            .with_help("remove the `<...>` type arguments"));
+                    }
+                    let sig=self.funcs.get(name).ok_or_else(|| Diag::new("E101", format!("undeclared function `{}`",name), *span))?;
+                    if sig.ret==Type::Void {None} else {Some(sig.ret.clone())}
+                }
+            }
             Expr::AddrOf(inner,_)=>{ match self.expr_type(inner)? { Some(t)=>Some(Type::Ptr(Box::new(t))), None=>None } }
             Expr::Deref(inner,_)=>{ match self.expr_type(inner)? { Some(Type::Ptr(t))=>Some(*t), _=>None } }
-            Expr::Field{expr,field,span}=>{ let t=self.expr_type(expr)?; if let Some(Type::Struct(n))=t { let si=self.structs.get(&n).ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", n), *span))?; Some(si.field_index(field).ok_or_else(|| Diag::new("E102", format!("no field `{}` on `{}`", field, n), *span))?.1) } else { None } }
-            Expr::ArrowField{expr,field,span}=>{ let t=self.expr_type(expr)?; if let Some(Type::Ptr(inner))=t { if let Type::Struct(n)=*inner { let si=self.structs.get(&n).ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", n), *span))?; Some(si.field_index(field).ok_or_else(|| Diag::new("E102", format!("no field `{}` on `{}`", field, n), *span))?.1) } else {None} } else {None} }
+            Expr::Field{expr,field,span}=>{ let t=self.expr_type(expr)?; if let Some(n)=t.as_ref().and_then(|ty| self.struct_key_for_type(ty)) { let si=self.structs.get(&n).ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", n), *span))?; Some(si.field_index(field).ok_or_else(|| Diag::new("E102", format!("no field `{}` on `{}`", field, n), *span))?.1) } else { None } }
+            Expr::ArrowField{expr,field,span}=>{ let t=self.expr_type(expr)?; if let Some(Type::Ptr(inner))=t { if let Some(n)=self.struct_key_for_type(&inner) { let si=self.structs.get(&n).ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", n), *span))?; Some(si.field_index(field).ok_or_else(|| Diag::new("E102", format!("no field `{}` on `{}`", field, n), *span))?.1) } else {None} } else {None} }
             Expr::Index{expr,..}=>{ match self.expr_type(expr)? { Some(Type::Array(_,inner))|Some(Type::Slice(inner))=>Some(*inner), Some(Type::Ptr(inner))=>Some(*inner), _=>None } }
             Expr::Slice{expr,..}=>{ match self.expr_type(expr)? { Some(Type::Array(_,inner))=>Some(Type::Slice(inner)), Some(Type::Slice(inner))=>Some(Type::Slice(inner)), _=>None } }
             Expr::Cast{ty,..}=>Some(ty.clone()),
-            Expr::StructLit{name,..}=>Some(Type::Struct(name.clone())),
+            Expr::StructLit{name,type_args,span,..}=>{
+                if type_args.is_empty() {
+                    if self.struct_templates.contains_key(name) {
+                        return Err(Diag::new("E131", format!("generic struct `{}` needs type arguments", name), *span)
+                            .with_help(format!("write `{}<...> {{ ... }}`", name)));
+                    }
+                    Some(Type::Struct(name.clone()))
+                } else {
+                    let mut args=Vec::new();
+                    for t in type_args { args.push(self.resolve_type(t)?); }
+                    let key=self.instantiate_struct(name,&args).map_err(|d| Diag::new(d.code, d.msg, *span).with_help(d.help.unwrap_or_default()))?;
+                    Some(Type::Struct(key))
+                }
+            }
         })
     }
 
@@ -184,9 +511,9 @@ impl Gen {
             Expr::Group(inner,_)=>self.eval(inner,hint),
             Expr::Unary{op,expr,span}=>self.eval_unary(*op,expr,*span,hint),
             Expr::Binary{op,left,right,span}=>self.eval_binary(*op,left,right,*span,hint),
-            Expr::Call{name,args,span}=>self.eval_call(name,args,*span,hint),
+            Expr::Call{name,type_args,args,span}=>self.eval_call(name,type_args,args,*span,hint),
             Expr::AddrOf(inner,span)=>self.eval_addr(inner,*span,hint),
-            Expr::Deref(inner,span)=>{ let (inner_ty,_)=self.eval(inner,None)?; let pointee = match &inner_ty { Type::Ptr(t)=>t.as_ref().clone(), Type::Opt(t) if matches!(t.as_ref(), Type::Ptr(_)) => { if let Type::Ptr(p)=t.as_ref(){*p.clone()} else {return Err(Diag::new("E108","cannot dereference this value",*span));} }, _=>return Err(Diag::new("E108","cannot dereference a non-pointer value", *span)) }; let (pt,pv)=self.eval(inner,None)?; let _=pt; let vol = matches!(inner.as_ref(), Expr::Var(n,_) if self.is_volatile(n)) || self.lvalue_volatile(inner); let r=self.load_maybe(&pointee,&pv,vol); if let Some(want)=&hint { if pointee!=*want { return Err(Self::mismatch(want,&format!("`{}`",pointee.name()),*span)); } } Ok((pointee,r)) }
+            Expr::Deref(inner,span)=>{ let (inner_ty,_)=self.eval(inner,None)?; let pointee = match &inner_ty { Type::Ptr(t)=>t.as_ref().clone(), Type::Opt(t) if matches!(t.as_ref(), Type::Ptr(_)) => { if let Type::Ptr(p)=t.as_ref(){*p.clone()} else {return Err(Diag::new("E108","cannot dereference this value",*span));} }, _=>return Err(Diag::new("E108","cannot dereference a non-pointer value", *span)) }; let (pt,pv)=self.eval(inner,None)?; let _=pt; let vol = matches!(inner.as_ref(), Expr::Var(n,_) if self.is_volatile(n)) || self.lvalue_volatile(inner); let r=self.load_maybe(&pointee,&pv,vol); if let Some(want)=&hint { if !Self::types_compat(&pointee,want) { return Err(Self::mismatch(want,&format!("`{}`",pointee.name()),*span)); } return Ok((want.clone(),r)); } Ok((pointee,r)) }
             Expr::Field{expr,field,span}=>self.eval_field(expr,field,*span,hint,false),
             Expr::ArrowField{expr,field,span}=>self.eval_field(expr,field,*span,hint,true),
             Expr::Index{expr,index,span}=>self.eval_index(expr,index,*span,hint),
@@ -207,7 +534,7 @@ impl Gen {
                 else if matches!(src_ty, Type::Ptr(_)) && matches!(ty, Type::Ptr(_)) { Ok((ty.clone(),val)) }
                 else { Err(Diag::new("E102", format!("unsupported cast from `{}` to `{}`", src_ty.name(), ty.name()), *span)) }
             }
-            Expr::StructLit{name,fields,span}=>self.eval_struct_lit(name,fields,*span,hint),
+            Expr::StructLit{name,type_args,fields,span}=>self.eval_struct_lit(name,type_args,fields,*span,hint),
         }
     }
 
@@ -225,7 +552,7 @@ impl Gen {
         }
     }
 
-    fn numeric_type(&self,left:&Expr,right:&Expr,hint:Option<Type>,span:Span)->Result<Type,Diag>{
+    fn numeric_type(&mut self,left:&Expr,right:&Expr,hint:Option<Type>,span:Span)->Result<Type,Diag>{
         let lt=self.expr_type(left)?; let rt=self.expr_type(right)?; let ty=match (lt,rt,hint.clone()) {
             (Some(a),Some(b),_) if is_int(&a)&&is_int(&b)&&a==b=>a,
             (Some(a),Some(b),_) if is_int(&a)&&is_int(&b)=>return Err(Diag::new("E102", format!("type mismatch: cannot mix `{}` and `{}`", a.name(), b.name()), span)),
@@ -286,18 +613,33 @@ impl Gen {
         }
     }
 
+    fn struct_alias_compat(a:&str,b:&str)->bool{
+        a==b || a.ends_with(&format!(".{}", b)) || b.ends_with(&format!(".{}", a))
+    }
+    fn types_compat(a:&Type,b:&Type)->bool{
+        if a==b { return true; }
+        match (a,b) {
+            (Type::Struct(x), Type::Struct(y)) => Self::struct_alias_compat(x,y),
+            (Type::Ptr(x), Type::Ptr(y)) => Self::types_compat(x,y),
+            (Type::Opt(x), Type::Opt(y)) => Self::types_compat(x,y),
+            (Type::Err(x), Type::Err(y)) => Self::types_compat(x,y),
+            (Type::Array(n1,x), Type::Array(n2,y)) => n1==n2 && Self::types_compat(x,y),
+            (Type::Slice(x), Type::Slice(y)) => Self::types_compat(x,y),
+            _ => false,
+        }
+    }
     fn value(&mut self,e:&Expr,want:&Type)->Result<String,Diag>{ let (ty,v)=self.eval(e,Some(want.clone()))?;
         if let Type::Err(inner)=&ty {
             return Err(Diag::new("E120", format!("fallible value `!{}` must be handled with `else`", inner.name()), e.span())
                 .with_help("bind it with `T value = call() else { ... }` or `T value = call() else err { ... }`"));
         }
-        if ty==*want { return Ok(v); } // allow str -> *u8/*i8 for C interop
+        if Self::types_compat(&ty,want) { return Ok(v); } // allow str -> *u8/*i8 for C interop
         if matches!((&ty, want), (Type::Str, Type::Ptr(inner)) if matches!(inner.as_ref(), Type::U8|Type::I8)) { return Ok(v); }
-        if matches!((&ty, want), (Type::Ptr(inner), Type::Ptr(w)) if inner==w) { return Ok(v); }
-        if let Type::Opt(inner) = want { if ty == **inner { return Ok(v); } }
+        if matches!((&ty, want), (Type::Ptr(inner), Type::Ptr(w)) if Self::types_compat(inner,w)) { return Ok(v); }
+        if let Type::Opt(inner) = want { if Self::types_compat(&ty, inner) { return Ok(v); } }
         return Err(Self::mismatch(want,&format!("`{}`",ty.name()), e.span())); }
 
-    fn eval_call(&mut self,name:&str,args:&[Expr],span:Span,hint:Option<Type>)->Result<(Type,String),Diag>{
+    fn eval_call(&mut self,name:&str,type_args:&[Type],args:&[Expr],span:Span,hint:Option<Type>)->Result<(Type,String),Diag>{
         // atomics (M5 minimal, seq_cst)
         if name == "atomic_load" || name == "core.atomic.load" {
             if args.len()!=1 { return Err(Diag::new("E102","atomic_load expects 1 argument (ptr)", span)); }
@@ -357,23 +699,35 @@ impl Gen {
             }
             return Err(Diag::new("E102", "asm() argument must be a string literal", span));
         }
-        let sig=self.funcs.get(name).cloned().ok_or_else(|| Diag::new("E101", format!("undeclared function `{}`", name), span))?;
+        let call_name = if let Some(gf)=self.generic_funcs.get(name).cloned() {
+            let mut resolved_explicit=Vec::new();
+            for t in type_args { resolved_explicit.push(self.resolve_type(t)?); }
+            let map=self.infer_generic_map(&gf,&resolved_explicit,args,&hint,span)?;
+            self.instantiate_func(name,&map)?
+        } else {
+            if !type_args.is_empty() {
+                return Err(Diag::new("E131", format!("function `{}` is not generic", name), span)
+                    .with_help("remove the `<...>` type arguments"));
+            }
+            name.to_string()
+        };
+        let sig=self.funcs.get(&call_name).cloned().ok_or_else(|| Diag::new("E101", format!("undeclared function `{}`", name), span))?;
         if args.len()!=sig.params.len() { return Err(Diag::new("E102", format!("function `{}` expects {} argument(s), found {}", name, sig.params.len(), args.len()), span)); }
         let mut vals=Vec::new(); for (arg,want) in args.iter().zip(sig.params.iter()) { let v=self.value(arg,want)?; vals.push(format!("{} {}", self.abi_type(want), v)); }
-        if sig.ret==Type::Void { if let Some(want)=hint { return Err(Self::mismatch(&want,"`void`",span)); } self.line(format!("call void @{}({})", name, vals.join(", "))); return Ok((Type::Void,"void".into())); }
+        if sig.ret==Type::Void { if let Some(want)=hint { return Err(Self::mismatch(&want,"`void`",span)); } self.line(format!("call void @{}({})", call_name, vals.join(", "))); return Ok((Type::Void,"void".into())); }
         if let Type::Err(inner)=&sig.ret {
             if !matches!(hint, Some(Type::Err(_))) {
                 return Err(Diag::new("E120", format!("fallible call to `{}` returns `!{}` and must be handled with `else`", name, inner.name()), span)
                     .with_help(format!("handle it with `{} v = {}() else {{ ... }}` or `{} v = {}() else err {{ ... }}`", inner.name(), name, inner.name(), name)));
             }
         }
-        if let Some(want)=hint { if want!=sig.ret { return Err(Self::mismatch(&want,&format!("`{}`",sig.ret.name()),span)); } }
-        let r=self.fresh("%t"); self.line(format!("{} = call {} @{}({})", r, self.abi_type(&sig.ret), name, vals.join(", "))); Ok((sig.ret,r))
+        if let Some(want)=hint { if !Self::types_compat(&want,&sig.ret) { return Err(Self::mismatch(&want,&format!("`{}`",sig.ret.name()),span)); } let rty=want.clone(); let r=self.fresh("%t"); self.line(format!("{} = call {} @{}({})", r, self.abi_type(&sig.ret), call_name, vals.join(", "))); return Ok((rty,r)); }
+        let r=self.fresh("%t"); self.line(format!("{} = call {} @{}({})", r, self.abi_type(&sig.ret), call_name, vals.join(", "))); Ok((sig.ret,r))
     }
 
     fn eval_addr(&mut self,inner:&Expr,span:Span,hint:Option<Type>)->Result<(Type,String),Diag>{
         let (ty,ptr)=self.eval_lvalue(inner)?; let pty=Type::Ptr(Box::new(ty.clone()));
-        if let Some(want)=&hint { if *want!=pty { return Err(Self::mismatch(want,&format!("`{}`",pty.name()),span)); } }
+        if let Some(want)=&hint { if !Self::types_compat(want,&pty) { return Err(Self::mismatch(want,&format!("`{}`",pty.name()),span)); } }
         Ok((pty,ptr))
     }
 
@@ -397,13 +751,13 @@ impl Gen {
     }
 
     fn field_ptr(&mut self,expr:&Expr,field:&str,span:Span,arrow:bool)->Result<(Type,String),Diag>{
-        let (base_ty, base_ptr) = if arrow { let (ty,v)=self.eval(expr,None)?; match ty { Type::Ptr(inner)=>match *inner { Type::Struct(n)=>(n,v), _=>return Err(Diag::new("E102","`->` requires pointer to struct", span)) }, _=>return Err(Diag::new("E102","`->` requires a pointer", span)) } } else { let (ty,ptr)=self.eval_lvalue(expr)?; match ty { Type::Struct(n)=>(n,ptr), _=>return Err(Diag::new("E102","field access requires a struct", span)) } };
+        let (base_ty, base_ptr) = if arrow { let (ty,v)=self.eval(expr,None)?; match ty { Type::Ptr(inner)=>match self.struct_key_for_type(&inner) { Some(n)=>(n,v), None=>return Err(Diag::new("E102","`->` requires pointer to struct", span)) }, _=>return Err(Diag::new("E102","`->` requires a pointer", span)) } } else { let (ty,ptr)=self.eval_lvalue(expr)?; match self.struct_key_for_type(&ty) { Some(n)=>(n,ptr), None=>return Err(Diag::new("E102","field access requires a struct", span)) } };
         let si=self.structs.get(&base_ty).cloned().ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", base_ty), span))?;
         let (idx,fty)=si.field_index(field).ok_or_else(|| Diag::new("E102", format!("no field `{}` on struct `{}`", field, base_ty), span))?;
         let r=self.fresh("%t"); self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 {}", r, self.struct_llvm(&si), base_ptr, idx)); Ok((fty,r))
     }
     fn eval_field(&mut self,expr:&Expr,field:&str,span:Span,hint:Option<Type>,arrow:bool)->Result<(Type,String),Diag>{
-        let (fty,ptr)=self.field_ptr(expr,field,span,arrow)?; let vol = matches!(expr, Expr::Var(n,_) if self.is_volatile(n)) || self.lvalue_volatile(expr); let v=self.load_maybe(&fty,&ptr,vol); if let Some(want)=&hint { if fty!=*want { return Err(Self::mismatch(want,&format!("`{}`",fty.name()),span)); } } Ok((fty,v))
+        let (fty,ptr)=self.field_ptr(expr,field,span,arrow)?; let vol = matches!(expr, Expr::Var(n,_) if self.is_volatile(n)) || self.lvalue_volatile(expr); let v=self.load_maybe(&fty,&ptr,vol); if let Some(want)=&hint { if !Self::types_compat(&fty,want) { return Err(Self::mismatch(want,&format!("`{}`",fty.name()),span)); } return Ok((want.clone(),v)); } Ok((fty,v))
     }
     fn index_ptr(&mut self,expr:&Expr,index:&Expr,span:Span)->Result<(Type,String),Diag>{
         let (arr_ty,arr_ptr)=self.eval_lvalue(expr)?; let (_,idx)=self.eval(index,Some(Type::I64)).or_else(|_| self.eval(index,Some(Type::I32)))?;
@@ -412,23 +766,33 @@ impl Gen {
             Type::Ptr(inner)=>{ let base=self.load(&Type::Ptr(inner.clone()), &arr_ptr); let r=self.fresh("%t"); self.line(format!("{} = getelementptr {}, ptr {}, i64 {}", r, llvm(inner), base, idx)); Ok((inner.as_ref().clone(),r)) }
             _=>Err(Diag::new("E102","indexing requires array, slice, or pointer", span)) }
     }
-    fn eval_index(&mut self,expr:&Expr,index:&Expr,span:Span,hint:Option<Type>)->Result<(Type,String),Diag>{ let (ty,ptr)=self.index_ptr(expr,index,span)?; let vol = matches!(expr, Expr::Var(n,_) if self.is_volatile(n)) || self.lvalue_volatile(expr); let v=self.load_maybe(&ty,&ptr,vol); if let Some(want)=&hint { if ty!=*want { return Err(Self::mismatch(want,&format!("`{}`",ty.name()),span)); } } Ok((ty,v)) }
+    fn eval_index(&mut self,expr:&Expr,index:&Expr,span:Span,hint:Option<Type>)->Result<(Type,String),Diag>{ let (ty,ptr)=self.index_ptr(expr,index,span)?; let vol = matches!(expr, Expr::Var(n,_) if self.is_volatile(n)) || self.lvalue_volatile(expr); let v=self.load_maybe(&ty,&ptr,vol); if let Some(want)=&hint { if !Self::types_compat(&ty,want) { return Err(Self::mismatch(want,&format!("`{}`",ty.name()),span)); } return Ok((want.clone(),v)); } Ok((ty,v)) }
 
     fn struct_llvm(&self,si:&StructInfo)->String{ let fields:Vec<String>=si.fields.iter().map(|(_,t)| llvm(t)).collect(); format!("{{ {} }}", fields.join(", ")) }
     fn array_llvm_t(&self,ty:&Type)->String{ match ty { Type::Array(n,inner)=>format!("[{} x {}]", n, llvm(inner)), _=>"".into() } }
 
-    fn eval_struct_lit(&mut self,name:&str,fields:&[(String,Expr)],span:Span,hint:Option<Type>)->Result<(Type,String),Diag>{
-        let si=self.structs.get(name).cloned().ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", name), span))?;
-        if let Some(want)=&hint { if *want!=Type::Struct(name.to_string()) { return Err(Self::mismatch(want,&format!("`{}`",name),span)); } }
-        let ptr=self.alloca(&Type::Struct(name.to_string()));
-        // zero/init not necessary; store each field
+    fn eval_struct_lit(&mut self,name:&str,type_args:&[Type],fields:&[(String,Expr)],span:Span,hint:Option<Type>)->Result<(Type,String),Diag>{
+        let key = if !type_args.is_empty() {
+            let mut args=Vec::new();
+            for t in type_args { args.push(self.resolve_type(t)?); }
+            self.instantiate_struct(name,&args)?
+        } else {
+            if self.struct_templates.contains_key(name) {
+                return Err(Diag::new("E131", format!("generic struct `{}` needs type arguments", name), span)
+                    .with_help(format!("write `{}<...> {{ ... }}`", name)));
+            }
+            name.to_string()
+        };
+        let si=self.structs.get(&key).cloned().ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", key), span))?;
+        let sty=Type::Struct(key.clone());
+        if let Some(want)=&hint { if !Self::types_compat(want,&sty) { return Err(Self::mismatch(want,&format!("`{}`",key),span)); } }
+        let ptr=self.alloca(&sty);
         for (fname, fexpr) in fields {
-            let (idx,fty)=si.field_index(fname).ok_or_else(|| Diag::new("E102", format!("no field `{}` on struct `{}`", fname, name), fexpr.span()))?;
+            let (idx,fty)=si.field_index(fname).ok_or_else(|| Diag::new("E102", format!("no field `{}` on struct `{}`", fname, key), fexpr.span()))?;
             let v=self.value(fexpr,&fty)?; let fp=self.fresh("%t"); self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 {}", fp, self.struct_llvm(&si), ptr, idx)); self.store(&fty,&v,&fp);
         }
-        // return as pointer value representing struct (simplified)
-        let v=self.load(&Type::Struct(name.to_string()), &ptr);
-        Ok((Type::Struct(name.to_string()), v))
+        let v=self.load(&sty, &ptr);
+        Ok((sty, v))
     }
 
     fn print_lit(&mut self,s:&str){ let v=self.string(s); let f=self.string("%s"); let r=self.fresh("%t"); self.line(format!("{} = call i32 (ptr, ...) @printf(ptr {}, ptr {})", r,f,v)); }
@@ -750,7 +1114,7 @@ impl Gen {
                 if self.freestanding { return Err(Diag::new("E401","io stream writes are not available in freestanding mode", target.span())); }
                 self.emit_write(target,value)?;
             }
-            Stmt::ExprStmt(e)=>{ match e { Expr::Call{name,args,span}=>{ self.eval_call(name,args,*span,None)?; } _=>return Err(Diag::new("E010","expression statement is not supported", e.span())) } }
+            Stmt::ExprStmt(e)=>{ match e { Expr::Call{name,type_args,args,span}=>{ self.eval_call(name,type_args,args,*span,None)?; } _=>return Err(Diag::new("E010","expression statement is not supported", e.span())) } }
         }
         Ok(())
     }
@@ -795,13 +1159,60 @@ pub fn generate(prog:&Program, triple:&str, freestanding: bool)->Result<String,D
     g.freestanding = freestanding;
     g.uses = prog.uses.clone();
     g.structs.insert("Error".into(), StructInfo{ name:"Error".into(), fields:vec![("code".into(), Type::I32), ("message".into(), Type::Str)] });
+    let mut concrete_structs=Vec::new();
     for s in &prog.structs {
         if s.name == "Error" { return Err(Diag::new("E106", "struct `Error` is built in and cannot be redefined", s.span)); }
-        g.structs.insert(s.name.clone(), StructInfo{ name:s.name.clone(), fields:s.fields.iter().map(|f|(f.name.clone(),f.ty.clone())).collect() });
+        if s.type_params.is_empty() {
+            concrete_structs.push(s.clone());
+        } else {
+            if g.struct_templates.contains_key(&s.name) || g.structs.contains_key(&s.name) {
+                return Err(Diag::new("E106", format!("struct `{}` already exists", s.name), s.span));
+            }
+            g.struct_templates.insert(s.name.clone(), s.clone());
+        }
     }
-    for e in &prog.externs { g.funcs.insert(e.name.clone(), FnSig{params:e.params.iter().map(|p|p.ty.clone()).collect(), ret:e.ret.clone()}); }
-    for f in &prog.funcs { if g.funcs.contains_key(&f.name) { return Err(Diag::new("E106", format!("function `{}` already exists", f.name), f.span)); } g.funcs.insert(f.name.clone(), FnSig{params:f.params.iter().map(|p|p.ty.clone()).collect(), ret:f.ret.clone()}); }
-    let mut funcs_ir=String::new(); for f in &prog.funcs { funcs_ir.push_str(&g.emit_func(f)?); funcs_ir.push('\n'); }
+    for s in &concrete_structs {
+        let mut fields=Vec::new();
+        for f in &s.fields {
+            fields.push((f.name.clone(), g.resolve_type(&f.ty)?));
+        }
+        if g.structs.contains_key(&s.name) {
+            return Err(Diag::new("E106", format!("struct `{}` already exists", s.name), s.span));
+        }
+        g.structs.insert(s.name.clone(), StructInfo{ name:s.name.clone(), fields });
+    }
+    let mut concrete_funcs=Vec::new();
+    for e in &prog.externs {
+        let params:Vec<Type>=e.params.iter().map(|p| g.resolve_type(&p.ty)).collect::<Result<_,_>>()?;
+        let ret=g.resolve_type(&e.ret)?;
+        g.funcs.insert(e.name.clone(), FnSig{params, ret});
+    }
+    for f in &prog.funcs {
+        if f.type_params.is_empty() {
+            if g.funcs.contains_key(&f.name) || g.generic_funcs.contains_key(&f.name) {
+                return Err(Diag::new("E106", format!("function `{}` already exists", f.name), f.span));
+            }
+            let lf=g.lower_func(f,&HashMap::new())?;
+            g.funcs.insert(lf.name.clone(), FnSig{params:lf.params.iter().map(|p|p.ty.clone()).collect(), ret:lf.ret.clone()});
+            concrete_funcs.push(lf);
+        } else {
+            if g.funcs.contains_key(&f.name) || g.generic_funcs.contains_key(&f.name) {
+                return Err(Diag::new("E106", format!("function `{}` already exists", f.name), f.span));
+            }
+            g.generic_funcs.insert(f.name.clone(), f.clone());
+        }
+    }
+    let mut funcs_ir=String::new();
+    let mut idx=0usize;
+    loop {
+        if idx<concrete_funcs.len() {
+            let f=concrete_funcs[idx].clone(); idx+=1;
+            funcs_ir.push_str(&g.emit_func(&f)?); funcs_ir.push('\n');
+        } else if !g.pending_funcs.is_empty() {
+            let f=g.pending_funcs.remove(0);
+            funcs_ir.push_str(&g.emit_func(&f)?); funcs_ir.push('\n');
+        } else { break; }
+    }
     let mut out=String::new(); out.push_str(&format!("target triple = \"{}\"\n", triple)); out.push_str(&g.globals);
     if !freestanding {
         out.push_str("\ndeclare i32 @printf(ptr, ...)\n");

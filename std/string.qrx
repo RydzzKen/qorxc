@@ -1,0 +1,33 @@
+extern "C" {
+    fn strlen(*u8 s) -> u64
+    fn strcmp(*u8 a, *u8 b) -> i32
+    fn memcpy(*u8 dst, *u8 src, u64 n) -> *u8
+}
+
+// Length of a NUL-terminated byte string.
+fn str_length(*u8 s) -> i64 {
+    return strlen(s) as i64
+}
+
+// Byte-wise string equality.
+fn str_equal(*u8 a, *u8 b) -> bool {
+    return strcmp(a, b) == 0
+}
+
+// Copy at most `cap - 1` bytes from `src` to `dst` and NUL-terminate.
+// Returns the number of bytes copied, or -1 on error.
+fn str_copy(*u8 dst, *u8 src, i64 cap) -> i64 {
+    if (cap <= 0) {
+        return 0 - 1
+    }
+    i64 n = str_length(src)
+    if (n >= cap) {
+        n = cap - 1
+    }
+    if (n > 0) {
+        memcpy(dst, src, n as u64)
+    }
+    *u8 end = (dst as i64 + n) as *u8
+    *end = 0
+    return n
+}

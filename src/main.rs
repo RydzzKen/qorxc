@@ -2,6 +2,7 @@ mod codegen;
 mod diag;
 mod lexer;
 mod parser;
+mod pkg;
 
 use std::path::PathBuf;
 use std::process::{exit, Command};
@@ -21,7 +22,7 @@ fn help_text(color: bool) -> String {
         ("", "", "", "", "")
     };
     format!(
-        "{bold}Qorx compiler{reset} ({cyan}qorxc{reset})\n\n{bold}Usage:{reset}\n  {cyan}qorxc{reset} {cyan}run{reset} {yellow}<file.qrx>{reset} [options]   Compile and run\n  {cyan}qorxc{reset} {yellow}<file.qrx>{reset} [options]       Compile\n  {cyan}qorxc{reset} {cyan}std{reset} <command>               Manage the standard library\n\n{bold}Options:{reset}\n  {green}-o{reset} {yellow}<name>{reset}          Output file name\n  {green}-s{reset}, {green}--strip{reset}        Strip symbols from output binary\n  {green}--emit-llvm{reset}        Emit LLVM IR only (.ll)\n  {green}--freestanding{reset}     Compile freestanding object (no OS runtime)\n  {green}--target{reset} {yellow}<triple>{reset}  Set target triple\n  {green}-h{reset}, {green}--help{reset}         Show this help\n  {green}-V{reset}, {green}--version{reset}      Show version"
+        "{bold}Qorx compiler{reset} ({cyan}qorxc{reset})\n\n{bold}Usage:{reset}\n  {cyan}qorxc{reset} {cyan}run{reset} {yellow}<file.qrx>{reset} [options]   Compile and run a file\n  {cyan}qorxc{reset} {yellow}<file.qrx>{reset} [options]       Compile a file\n  {cyan}qorxc{reset} {cyan}run{reset} [options]              Build and run the current package\n  {cyan}qorxc{reset} {cyan}build{reset} [options]            Build the current package\n  {cyan}qorxc{reset} {cyan}new{reset} {yellow}<dir>{reset}                Create a new package\n  {cyan}qorxc{reset} {cyan}init{reset} [dir]                 Initialize a package\n  {cyan}qorxc{reset} {cyan}std{reset} <command>               Manage the standard library\n\n{bold}Options:{reset}\n  {green}-o{reset} {yellow}<name>{reset}          Output file name\n  {green}-s{reset}, {green}--strip{reset}        Strip symbols from output binary\n  {green}--release{reset}        Optimize output (-O2)\n  {green}--emit-llvm{reset}        Emit LLVM IR only (.ll)\n  {green}--freestanding{reset}     Compile freestanding object (no OS runtime)\n  {green}--target{reset} {yellow}<triple>{reset}  Set target triple\n  {green}-h{reset}, {green}--help{reset}         Show this help\n  {green}-V{reset}, {green}--version{reset}      Show version"
     )
 }
 
@@ -226,6 +227,67 @@ struct ResolvedModule {
     base: PathBuf,
 }
 
+fn resolve_package_module(u: &str, base: &PathBuf) -> Option<Result<ResolvedModule, ModuleError>> {
+    let roots = pkg::package_roots_from_env();
+    for (name, src_dir) in roots {
+        let rel: Option<String> = if u == name {
+            Some(String::new())
+        } else if let Some(rest) = u.strip_prefix(&format!("{}/", name)) {
+            Some(rest.to_string())
+        } else {
+            None
+        };
+        let Some(rel) = rel else { continue };
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if rel.is_empty() {
+            candidates.push(src_dir.join("mod.qrx"));
+            candidates.push(src_dir.join(format!("{}.qrx", name)));
+        } else {
+            candidates.push(src_dir.join(format!("{}.qrx", rel)));
+            candidates.push(src_dir.join(&rel).join("mod.qrx"));
+        }
+        for c in &candidates {
+            if c.exists() {
+                let src = std::fs::read_to_string(c).map_err(|e| ModuleError {
+                    msg: format!("cannot read module `{}`", c.display()),
+                    help: format!("{} (the file must be readable UTF-8 source text)", e),
+                });
+                return Some(src.map(|src| {
+                    let canon = std::fs::canonicalize(c).unwrap_or_else(|_| c.clone());
+                    ResolvedModule {
+                        display: c.display().to_string(),
+                        key: canon.display().to_string(),
+                        src,
+                        base: c.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| base.clone()),
+                    }
+                }));
+            }
+        }
+        let searched = candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
+        return Some(Err(ModuleError {
+            msg: format!("cannot find module `{}` in package `{}`", u, name),
+            help: format!(
+                "searched: {}. Dependency package `{}` is at `{}`. Put the module in its `src/` directory.",
+                searched,
+                name,
+                src_dir.display()
+            ),
+        }));
+    }
+    None
+}
+
+fn normalize_target(t: &str) -> String {
+    match t {
+        "windows" | "win64" | "windows-x64" => "x86_64-pc-windows-gnu".to_string(),
+        "windows-msvc" => "x86_64-pc-windows-msvc".to_string(),
+        "windows-x86" => "i686-pc-windows-gnu".to_string(),
+        "windows-arm64" | "windows-aarch64" => "aarch64-pc-windows-gnu".to_string(),
+        "linux" => "x86_64-unknown-linux-gnu".to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn resolve_module(u: &str, base: &PathBuf) -> Result<Option<ResolvedModule>, ModuleError> {
     let normalized = u.replace("//", "/");
     let u = normalized.as_str();
@@ -256,6 +318,10 @@ fn resolve_module(u: &str, base: &PathBuf) -> Result<Option<ResolvedModule>, Mod
             src,
             base: p.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| base.clone()),
         }));
+    }
+
+    if let Some(res) = resolve_package_module(u, base) {
+        return res.map(Some);
     }
 
     let dirs = std_search_dirs(base);
@@ -503,6 +569,36 @@ fn main() {
         exit(1);
     }
 
+    match args[0].as_str() {
+        "new" => {
+            let rest = args[1..].to_vec();
+            pkg::cmd_new(&rest);
+            return;
+        }
+        "init" => {
+            let rest = args[1..].to_vec();
+            pkg::cmd_init(&rest);
+            return;
+        }
+        "build" => {
+            let rest = args[1..].to_vec();
+            pkg::cmd_build(&rest);
+            return;
+        }
+        "run" => {
+            let rest = &args[1..];
+            let first = rest.first().map(|s| s.as_str());
+            let is_help = matches!(first, Some("-h") | Some("--help"));
+            let is_qrx = first.map_or(false, |f| f.ends_with(".qrx"));
+            let has_manifest = PathBuf::from("qorx.toml").exists();
+            if !is_help && !is_qrx && (rest.is_empty() || has_manifest || first == Some("--release")) {
+                let r = rest.to_vec();
+                pkg::cmd_run(&r);
+                return;
+            }
+        }
+        _ => {}
+    }
     if args[0] == "std" {
         let rest = args[1..].to_vec();
         cmd_std(&rest);
@@ -528,6 +624,7 @@ fn main() {
     let mut emit = false;
     let mut freestanding = false;
     let mut strip = false;
+    let mut release = false;
     let mut target = None;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -544,6 +641,7 @@ fn main() {
             "--target" => target = Some(it.next().unwrap_or_else(|| fail_with_help("missing value for --target"))),
             "--emit-llvm" => emit = true,
             "--freestanding" => freestanding = true,
+            "--release" => release = true,
             "-s" | "--strip" | "--stripped" => strip = true,
             _ if a.starts_with('-') => fail_with_help(&format!("unknown option: {}", a)),
             _ if input.is_none() => input = Some(a),
@@ -557,7 +655,7 @@ fn main() {
     }
     let src = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| fail(&format!("cannot read '{}': {}", input, e)));
-    let triple = target.unwrap_or_else(|| if freestanding { "i386-unknown-none".to_string() } else { target_triple() });
+    let triple = normalize_target(&target.unwrap_or_else(|| if freestanding { "i386-unknown-none".to_string() } else { target_triple() }));
     let (toks, warnings) = match lexer::lex(&src) {
         Ok(v) => v,
         Err(d) => { d.print(&input, &src); exit(1) }
@@ -728,7 +826,13 @@ fn main() {
     };
 
     let out = output.unwrap_or_else(|| {
-        if freestanding { path.with_extension("o") } else { path.with_extension("") }
+        if freestanding {
+            path.with_extension("o")
+        } else if triple.contains("windows") {
+            path.with_extension("exe")
+        } else {
+            path.with_extension("")
+        }
     });
     let ll = out.with_extension("ll");
     std::fs::write(&ll, ir).unwrap_or_else(|e| fail(&e.to_string()));
@@ -738,15 +842,24 @@ fn main() {
 
     let mut cmd = Command::new("clang");
     cmd.arg(&ll).arg("-o").arg(&out);
+    cmd.arg("-target").arg(&triple);
+    if release && !freestanding {
+        cmd.arg("-O2");
+    }
     if freestanding {
         cmd.arg("-c").arg("-ffreestanding").arg("-nostdlib");
-        cmd.arg("-target").arg(&triple);
     }
     if strip && !freestanding {
         cmd.arg("-s");
     }
     let status = cmd.status().unwrap_or_else(|_| fail("clang not found (required to build)"));
     if !status.success() {
+        if triple.contains("windows") && !freestanding {
+            fail_with_hint(
+                "clang failed while linking a Windows target",
+                Some("install mingw-w64 for GNU Windows targets and put its sysroot on PATH, use --emit-llvm to inspect IR, or use --freestanding for an object file"),
+            );
+        }
         fail("clang failed");
     }
 
