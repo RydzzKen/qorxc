@@ -6,6 +6,8 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
 ### Added
 - Basic FFI: `extern "C" { ... }` function declarations and calls.
 - `defer` statements (including `defer { ... }` blocks) with LIFO execution.

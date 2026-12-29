@@ -15,6 +15,7 @@
 <p>
   <a href="#quick-start">Quick start</a> •
   <a href="#usage">Usage</a> •
+  <a href="docs/cheatsheet.md">Cheatsheet</a> •
   <a href="#supported-so-far">Features</a> •
   <a href="#roadmap">Roadmap</a> •
   <a href="README-id.md">Bahasa Indonesia</a>

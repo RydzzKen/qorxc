@@ -15,6 +15,7 @@
 <p>
   <a href="#mulai-cepat">Mulai cepat</a> •
   <a href="#penggunaan">Penggunaan</a> •
+  <a href="docs/cheatsheet.md">Cheatsheet</a> •
   <a href="#yang-sudah-didukung">Fitur</a> •
   <a href="#roadmap">Roadmap</a> •
   <a href="README.md">English</a>
