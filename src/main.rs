@@ -693,6 +693,7 @@ fn main() {
         })
         .collect();
     let mut i = 0;
+    let mut loaded_modules: std::collections::HashMap<String, std::rc::Rc<parser::Program>> = std::collections::HashMap::new();
 
     while i < queue.len() {
         let item = queue[i].clone();
@@ -707,29 +708,36 @@ fn main() {
                 exit(1);
             }
         };
-        if !seen.insert(resolved.key.clone()) {
-            continue;
-        }
-        let sub_src = resolved.src;
-        let (sub_toks, sub_warnings) = match lexer::lex(&sub_src) {
-            Ok(v) => v,
-            Err(d) => { d.print(&resolved.display, &sub_src); exit(1) }
+        let first_load = seen.insert(resolved.key.clone());
+        let sub_prog: std::rc::Rc<parser::Program> = if let Some(cached) = loaded_modules.get(&resolved.key) {
+            cached.clone()
+        } else {
+            let sub_src = resolved.src.clone();
+            let (sub_toks, sub_warnings) = match lexer::lex(&sub_src) {
+                Ok(v) => v,
+                Err(d) => { d.print(&resolved.display, &sub_src); exit(1) }
+            };
+            for w in &sub_warnings { w.print(&resolved.display, &sub_src); }
+            let parsed = match parser::parse(sub_toks) {
+                Ok(v) => v,
+                Err(d) => { d.print(&resolved.display, &sub_src); exit(1) }
+            };
+            let sub_base = resolved.base.clone();
+            let sub_rc = Rc::new(sub_src);
+            for nu in &parsed.uses {
+                queue.push(ModItem {
+                    use_decl: nu.clone(),
+                    base: sub_base.clone(),
+                    file: resolved.display.clone(),
+                    source: sub_rc.clone(),
+                });
+            }
+            let rc = std::rc::Rc::new(parsed);
+            loaded_modules.insert(resolved.key.clone(), rc.clone());
+            rc
         };
-        for w in &sub_warnings { w.print(&resolved.display, &sub_src); }
-        let sub_prog = match parser::parse(sub_toks) {
-            Ok(v) => v,
-            Err(d) => { d.print(&resolved.display, &sub_src); exit(1) }
-        };
-        let sub_base = resolved.base.clone();
-        let sub_rc = Rc::new(sub_src);
-        for nu in &sub_prog.uses {
-            queue.push(ModItem {
-                use_decl: nu.clone(),
-                base: sub_base.clone(),
-                file: resolved.display.clone(),
-                source: sub_rc.clone(),
-            });
-        }
+        // If module was already merged before, only apply alias/selective bindings.
+        let merge_defs = first_load;
 
         // Namespace/alias handling
         let alias = item.use_decl.alias.clone();
@@ -791,8 +799,8 @@ fn main() {
                     exit(1);
                 }
             }
-        } else {
-            // import all symbols
+        } else if merge_defs {
+            // import all symbols (only once per module)
             funcs = sub_prog.funcs.clone();
             structs = sub_prog.structs.clone();
             externs = sub_prog.externs.clone();
@@ -828,12 +836,14 @@ fn main() {
         externs.extend(extra_externs);
         enums.extend(extra_enums);
 
-        // merge imported declarations first
+        // merge imported declarations first (base defs only once; aliases/selective bindings always)
         let mut all_funcs = funcs; all_funcs.extend(prog.funcs); prog.funcs = all_funcs;
         let mut all_structs = structs; all_structs.extend(prog.structs); prog.structs = all_structs;
         let mut all_externs = externs; all_externs.extend(prog.externs); prog.externs = all_externs;
         let mut all_enums = enums; all_enums.extend(prog.enums); prog.enums = all_enums;
-        prog.uses.extend(sub_prog.uses.clone());
+        if merge_defs {
+            prog.uses.extend(sub_prog.uses.clone());
+        }
     }
 
     let ir = match codegen::generate(&prog, &triple, freestanding) {
