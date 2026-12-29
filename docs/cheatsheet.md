@@ -30,6 +30,7 @@ For the original design direction, see [PRD.md](../PRD.md).
 - [Process (bootstrap)](#process-bootstrap)
 - [FS / String / Env / Path / Buffer std (M8d1 foundations)](#fs--string--env--path--buffer-std-m8d1-foundations)
 - [Freestanding / Kernel (M5 bootstrap)](#freestanding--kernel-m5-bootstrap)
+- [Enums and Match (M8d2 bootstrap)](#enums-and-match-m8d2-bootstrap)
 - [Inline Assembly and Atomics (M5 bootstrap)](#inline-assembly-and-atomics-m5-bootstrap)
 - [Not Yet Implemented / Partial](#not-yet-implemented--partial)
 
@@ -491,6 +492,26 @@ Bootstrap APIs:
 - `path.dirname(path, out, cap) -> i64`
 - `path.join(a, b, out, cap) -> i64`
 - `buf.new_buf() -> ByteBuf`, `buf.free_buf(&b)`, `buf.reserve(&b, need)`, `buf.push_byte(&b,c)`, `buf.push_bytes(&b,ptr,n)`, `buf.push_cstr(&b,s)`, `buf.cstr(&b)`, `buf.clear(&b)`
+- `vec.vec_new<T>()`, `vec.vec_push<T>(&v, value)`, `vec.vec_get<T>(&v, i)`, `vec.vec_set<T>(&v, i, value)`, `vec.vec_len<T>(&v)`, `vec.vec_free<T>(&v)`
+
+## Enums and Match (M8d2 bootstrap)
+
+```qorx
+enum Color { Red, Green, Blue }
+
+fn main() -> i32 {
+    Color c = Color.Blue
+    match (c) {
+        Color.Red => { println "red" }
+        Color.Green => { println "green" }
+        _ => { println "other" }
+    }
+    return 0
+}
+```
+
+Current support: C-like enums (i32 variants), `match` statement with integer/enum variant patterns and `_` wildcard, `sizeof(T)` / `alignof(T)`.
+
 
 These are small C-interop wrappers intended as foundations for future self-hosting work.
 

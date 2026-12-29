@@ -99,6 +99,8 @@ pub enum Expr {
     Deref(Box<Expr>, Span),
     Cast { expr: Box<Expr>, ty: Type, span: Span },
     StructLit { name: String, type_args: Vec<Type>, fields: Vec<(String, Expr)>, span: Span },
+    SizeOf(Type, Span),
+    AlignOf(Type, Span),
     Zero(Span),
 }
 impl Expr {
@@ -107,10 +109,19 @@ impl Expr {
             Expr::Int(_,s)|Expr::Bool(_,s)|Expr::Char(_,s)|Expr::Str(_,s)|Expr::Var(_,s)|Expr::Null(s)
             |Expr::Unary{span:s,..}|Expr::Binary{span:s,..}|Expr::Group(_,s)|Expr::Call{span:s,..}
             |Expr::Field{span:s,..}|Expr::ArrowField{span:s,..}|Expr::Index{span:s,..}|Expr::Slice{span:s,..}
-            |Expr::AddrOf(_,s)|Expr::Deref(_,s)|Expr::Cast{span:s,..}|Expr::StructLit{span:s,..}|Expr::Zero(s) => *s,
+            |Expr::AddrOf(_,s)|Expr::Deref(_,s)|Expr::Cast{span:s,..}|Expr::StructLit{span:s,..}|Expr::SizeOf(_,s)|Expr::AlignOf(_,s)|Expr::Zero(s) => *s,
         }
     }
 }
+
+#[derive(Debug, Clone)]
+pub enum MatchPattern {
+    Int(i128, Span),
+    EnumVariant(String, String, Span),
+    Wildcard(Span),
+}
+#[derive(Debug, Clone)]
+pub struct MatchArm { pub pattern: MatchPattern, pub body: Vec<Stmt> }
 
 #[derive(Debug, Clone)]
 pub enum Stmt {
@@ -130,6 +141,7 @@ pub enum Stmt {
     DeferBlock(Vec<Stmt>),
     Write { target: Expr, value: Expr },
     Fail(Expr, Span),
+    Match { expr: Expr, arms: Vec<MatchArm>, span: Span },
     ExprStmt(Expr),
 }
 
@@ -144,9 +156,13 @@ pub struct StructDef { pub name: String, pub type_params: Vec<String>, pub field
 #[derive(Debug, Clone)]
 pub struct ExternFunc { pub name: String, pub params: Vec<Param>, pub ret: Type, pub span: Span }
 #[derive(Debug, Clone)]
+pub struct EnumVariant { pub name: String, pub value: i64, pub span: Span }
+#[derive(Debug, Clone)]
+pub struct EnumDef { pub name: String, pub variants: Vec<EnumVariant>, pub span: Span }
+#[derive(Debug, Clone)]
 pub struct UseDecl { pub path: String, pub alias: Option<String>, pub items: Vec<(String, Option<String>)>, pub span: Span }
 #[derive(Debug)]
-pub struct Program { pub funcs: Vec<Func>, pub structs: Vec<StructDef>, pub externs: Vec<ExternFunc>, pub uses: Vec<UseDecl> }
+pub struct Program { pub funcs: Vec<Func>, pub structs: Vec<StructDef>, pub externs: Vec<ExternFunc>, pub uses: Vec<UseDecl>, pub enums: Vec<EnumDef> }
 
 struct Parser { toks: Vec<Token>, i: usize }
 impl Parser {
@@ -232,6 +248,19 @@ impl Parser {
             Tok::Ident(ref s) if s=="false"=>Expr::Bool(false,t.span),
             Tok::Ident(ref s) if s=="null"=>Expr::Null(t.span),
             Tok::Ident(s)=>{
+                if (s=="sizeof" || s=="alignof") && *self.peek()==Tok::LParen {
+                    let save = self.i;
+                    self.next(); // (
+                    if let Ok(ty) = self.parse_type() {
+                        if *self.peek()==Tok::RParen {
+                            let close=self.expect(Tok::RParen, "`)`")?;
+                            let sp=Span{start:t.span.start,end:close.span.end};
+                            if s=="sizeof" { return Ok(Expr::SizeOf(ty, sp)); }
+                            return Ok(Expr::AlignOf(ty, sp));
+                        }
+                    }
+                    self.i = save;
+                }
                 let mut type_args = Vec::new();
                 if *self.peek()==Tok::Lt {
                     let save = self.i;
@@ -275,12 +304,20 @@ impl Parser {
         let mut e=self.primary()?;
         loop {
             match self.peek() {
-                Tok::Dot => { self.next(); let (field,fspan)=self.ident()?; if *self.peek()==Tok::LParen {
+                Tok::Dot => { self.next(); let (field,fspan)=self.ident()?;
+                    let mut type_args = Vec::new();
+                    if *self.peek()==Tok::Lt {
+                        let save = self.i;
+                        if let Some(args_t) = self.try_type_args() {
+                            if *self.peek()==Tok::LParen { type_args = args_t; } else { self.i = save; }
+                        }
+                    }
+                    if *self.peek()==Tok::LParen {
                         // method call: flatten module/type chains like io.write() or net.UdpSocket.bind()
                         let base_name = Self::flatten_name(&e);
                         self.next(); let mut args=Vec::new(); self.skip_newlines(); if *self.peek()!=Tok::RParen { args.push(self.expr()?); while self.eat(&Tok::Comma){ self.skip_newlines(); args.push(self.expr()?);} } let close=self.expect(Tok::RParen, "`)`")?;
                         let span=Span{start:e.span().start,end:close.span.end};
-                        if let Some(base)=base_name { e=Expr::Call{name:format!("{}.{}", base, field), type_args:Vec::new(), args, span}; } else { e=Expr::Call{name:field, type_args:Vec::new(), args, span}; }
+                        if let Some(base)=base_name { e=Expr::Call{name:format!("{}.{}", base, field), type_args, args, span}; } else { e=Expr::Call{name:field, type_args, args, span}; }
                     } else { let span=Span{start:e.span().start,end:fspan.end}; e=Expr::Field{expr:Box::new(e), field, span}; } }
                 Tok::Arrow => { self.next(); let (field,fspan)=self.ident()?; let span=Span{start:e.span().start,end:fspan.end}; e=Expr::ArrowField{expr:Box::new(e), field, span}; }
                 Tok::LBracket => { self.next(); if self.eat(&Tok::Colon) { let end=self.expect(Tok::RBracket, "`]`")?; let span=Span{start:e.span().start,end:end.span.end}; e=Expr::Slice{expr:Box::new(e), span}; } else { let idx=self.expr()?; let end=self.expect(Tok::RBracket, "`]`")?; let span=Span{start:e.span().start,end:end.span.end}; e=Expr::Index{expr:Box::new(e), index:Box::new(idx), span}; } }
@@ -424,15 +461,52 @@ impl Parser {
         if word=="defer" {
             if *self.peek() == Tok::LBrace {
                 let body = self.block()?;
-                // Represent defer block as a synthetic no-op; store as Defer of first? Better store block stmts.
-                // We'll wrap by using a Defer that holds an ExprStmt-like sentinel isn't clean.
-                // Instead, lower to multiple defers? No, ordering would be wrong.
-                // Simplest: add support by emitting a special DeferBlock via ExprStmt is not available.
-                // So: encode as Defer of a Call-like? We'll handle by adding DeferBlock variant.
                 return Ok(Stmt::DeferBlock(body));
             }
             let inner = self.simple_stmt()?;
             return Ok(Stmt::Defer(Box::new(inner)));
+        }
+        if word=="match" {
+            self.expect(Tok::LParen, "`(`")?;
+            let expr = self.expr()?;
+            self.expect(Tok::RParen, "`)`")?;
+            self.expect(Tok::LBrace, "`{`")?;
+            let mut arms: Vec<MatchArm> = Vec::new();
+            loop {
+                self.skip_newlines();
+                if *self.peek()==Tok::RBrace { break; }
+                let pattern = if *self.peek()==Tok::Ident("_".to_string()) { let t=self.next(); MatchPattern::Wildcard(t.span) } else { 
+                    // allow Enum.Variant or integer
+                    match self.peek().clone() {
+                        Tok::Int(n) => { let t=self.next(); MatchPattern::Int(n as i128, t.span) }
+                        Tok::Minus => { let t=self.next(); let t2=self.next(); match t2.tok { Tok::Int(n)=>MatchPattern::Int(-(n as i128), Span{start:t.span.start,end:t2.span.end}), _=>return Err(Diag::new("E010","expected integer match pattern", t2.span)) } }
+                        Tok::Ident(name) => {
+                            let t=self.next();
+                            if *self.peek()==Tok::Dot {
+                                self.next();
+                                let (v,vs)=self.ident()?;
+                                MatchPattern::EnumVariant(name, v, Span{start:t.span.start,end:vs.end})
+                            } else if name=="_" {
+                                MatchPattern::Wildcard(t.span)
+                            } else {
+                                return Err(Diag::new("E010", format!("expected enum variant pattern like `Enum.Variant` or `_` (got `{}`)", name), t.span).with_help("use `EnumName.Variant`, an integer literal, or `_`"));
+                            }
+                        }
+                        _ => return Err(Diag::new("E010","expected match pattern", self.peek_span()))
+                    }
+                };
+                // accept => or :
+                if !self.eat(&Tok::FatArrow) {
+                    self.expect(Tok::Colon, "`=>` or `:`")?;
+                }
+                let body = if *self.peek()==Tok::LBrace { self.block()? } else { let st=self.simple_stmt()?; if *self.peek()==Tok::Newline { self.next(); } vec![st] };
+                arms.push(MatchArm{pattern, body});
+                self.skip_newlines();
+                if *self.peek()==Tok::RBrace { break; }
+            }
+            let close=self.expect(Tok::RBrace, "`}`")?;
+            if arms.is_empty() { return Err(Diag::new("E010","match must have at least one arm", Span{start:span.start,end:close.span.end})); }
+            return Ok(Stmt::Match{expr, arms, span:Span{start:span.start,end:close.span.end}});
         }
         if let Some(ty)=Type::from_name(&word) {
             let (name,nspan)=self.ident()?; if name=="true"||name=="false"||Type::from_name(&name).is_some() { return Err(Diag::new("E014","this word cannot be used as a variable name", nspan)); }
@@ -538,11 +612,18 @@ impl Parser {
             loop {
                 match self.peek() {
                     Tok::Dot => { self.next(); let (field,fspan)=self.ident()?;
+                        let mut type_args = Vec::new();
+                        if *self.peek()==Tok::Lt {
+                            let save = self.i;
+                            if let Some(args_t) = self.try_type_args() {
+                                if *self.peek()==Tok::LParen { type_args = args_t; } else { self.i = save; }
+                            }
+                        }
                         if *self.peek()==Tok::LParen {
                             let base_name = Self::flatten_name(&e);
                             self.next(); let mut args=Vec::new(); self.skip_newlines(); if *self.peek()!=Tok::RParen { args.push(self.expr()?); while self.eat(&Tok::Comma){ self.skip_newlines(); args.push(self.expr()?);} } let close=self.expect(Tok::RParen, "`)`")?;
                             let sp=Span{start:e.span().start,end:close.span.end};
-                            if let Some(base)=base_name { e=Expr::Call{name:format!("{}.{}", base, field), type_args:Vec::new(), args, span:sp}; } else { e=Expr::Call{name:field, type_args:Vec::new(), args, span:sp}; }
+                            if let Some(base)=base_name { e=Expr::Call{name:format!("{}.{}", base, field), type_args, args, span:sp}; } else { e=Expr::Call{name:field, type_args, args, span:sp}; }
                         } else { let sp=Span{start:e.span().start,end:fspan.end}; e=Expr::Field{expr:Box::new(e), field, span:sp}; }
                     }
                     Tok::Arrow => { self.next(); let (field,fspan)=self.ident()?; let sp=Span{start:e.span().start,end:fspan.end}; e=Expr::ArrowField{expr:Box::new(e), field, span:sp}; }
@@ -647,7 +728,7 @@ impl Parser {
 }
 
 pub fn parse(toks: Vec<Token>) -> Result<Program, Diag> {
-    let mut p=Parser{toks,i:0}; let mut funcs=Vec::new(); let mut structs=Vec::new(); let mut externs=Vec::new(); let mut uses=Vec::new();
+    let mut p=Parser{toks,i:0}; let mut funcs=Vec::new(); let mut structs=Vec::new(); let mut externs=Vec::new(); let mut uses=Vec::new(); let mut enums=Vec::new();
     p.skip_newlines();
     while *p.peek()!=Tok::Eof {
         if *p.peek()==Tok::Hash {
@@ -742,16 +823,49 @@ pub fn parse(toks: Vec<Token>) -> Result<Program, Diag> {
         match p.peek() {
             Tok::Ident(s) if s=="fn" => { funcs.push(p.func()?); }
             Tok::Ident(s) if s=="struct" => { structs.push(p.parse_struct_with_packed(false)?); }
+            Tok::Ident(s) if s=="enum" => { enums.push(p.parse_enum()?); }
             Tok::Ident(s) if s=="extern" => { externs.extend(p.parse_extern()?); }
-            _ => return Err(Diag::new("E010", format!("expected `fn`, `struct`, `extern`, or directive (got {:?})", p.peek()), p.peek_span())),
+            _ => return Err(Diag::new("E010", format!("expected `fn`, `struct`, `enum`, `extern`, or directive (got {:?})", p.peek()), p.peek_span())),
         }
         p.skip_newlines();
     }
-    if funcs.is_empty() && structs.is_empty() && externs.is_empty() { return Err(Diag::new("E010","expected a function, struct, or extern block", p.peek_span())); }
-    Ok(Program{funcs,structs,externs,uses})
+    if funcs.is_empty() && structs.is_empty() && externs.is_empty() && enums.is_empty() { return Err(Diag::new("E010","expected a function, struct, enum, or extern block", p.peek_span())); }
+    Ok(Program{funcs,structs,externs,uses,enums})
 }
 
 impl Parser {
+    fn parse_enum(&mut self) -> Result<EnumDef,Diag> {
+        let start=self.peek_span(); let (kw,kw_span)=self.ident()?; if kw!="enum" { return Err(Diag::new("E010","expected `enum`", kw_span)); }
+        let (name,_)=self.ident()?;
+        self.expect(Tok::LBrace,"`{`")?;
+        let mut variants=Vec::new(); let mut next_val:i64 = 0;
+        loop {
+            self.skip_newlines();
+            if *self.peek()==Tok::RBrace { break; }
+            let (vname,vspan)=self.ident()?;
+            let mut value = next_val;
+            if self.eat(&Tok::Assign) {
+                let t=self.next();
+                match t.tok {
+                    Tok::Int(n)=> value = n as i64,
+                    Tok::Minus => {
+                        let t2=self.next();
+                        match t2.tok { Tok::Int(n)=> value = -(n as i64), _=>return Err(Diag::new("E010","expected integer enum value", t2.span)) }
+                    }
+                    _=> return Err(Diag::new("E010","expected integer enum value", t.span))
+                }
+            }
+            variants.push(EnumVariant{name:vname,value,span:vspan});
+            next_val = value + 1;
+            if !self.eat(&Tok::Comma) { /* allow newline */ }
+            self.skip_newlines();
+            if *self.peek()==Tok::RBrace { break; }
+        }
+        self.expect(Tok::RBrace,"`}`")?; let end=self.toks[self.i.saturating_sub(1)].span;
+        if variants.is_empty() { return Err(Diag::new("E010", format!("enum `{}` must have at least one variant", name), Span{start:start.start,end:end.end})); }
+        Ok(EnumDef{name,variants,span:Span{start:start.start,end:end.end}})
+    }
+
     fn parse_struct_with_packed(&mut self, packed: bool) -> Result<StructDef,Diag> {
         let start=self.peek_span(); let (kw,kw_span)=self.ident()?; if kw!="struct" { return Err(Diag::new("E010","expected `struct`", kw_span)); }
         let (name,_)=self.ident()?;

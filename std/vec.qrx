@@ -1,0 +1,73 @@
+#using <alloc> as alloc
+
+extern "C" {
+    fn memcpy(*u8 dst, *u8 src, u64 n) -> *u8
+}
+
+struct Vec<T> {
+    *T data
+    i64 len
+    i64 cap
+}
+
+fn vec_new<T>() -> Vec<T> {
+    Vec<T> v = Vec<T> { data: 0 as *T, len: 0, cap: 0 }
+    return v
+}
+
+fn vec_free<T>(*Vec<T> v) {
+    if (v->data != 0 as *T) {
+        alloc.dealloc(v->data as *u8)
+    }
+    v->data = 0 as *T
+    v->len = 0
+    v->cap = 0
+}
+
+fn vec_reserve<T>(*Vec<T> v, i64 need) -> bool {
+    if (need <= v->cap) {
+        return true
+    }
+    i64 new_cap = v->cap
+    if (new_cap < 4) { new_cap = 4 }
+    while (new_cap < need) {
+        new_cap = new_cap * 2
+    }
+    i64 bytes = new_cap * sizeof(T)
+    *u8 p = alloc.alloc(bytes)
+    if (p == 0 as *u8) {
+        return false
+    }
+    if (v->len > 0 && v->data != 0 as *T) {
+        memcpy(p, v->data as *u8, (v->len * sizeof(T)) as u64)
+    }
+    if (v->data != 0 as *T) {
+        alloc.dealloc(v->data as *u8)
+    }
+    v->data = p as *T
+    v->cap = new_cap
+    return true
+}
+
+fn vec_push<T>(*Vec<T> v, T value) -> bool {
+    bool ok = vec_reserve(v, v->len + 1)
+    if (!ok) { return false }
+    *T dst = ((v->data as i64) + (v->len * sizeof(T))) as *T
+    *dst = value
+    v->len = v->len + 1
+    return true
+}
+
+fn vec_get<T>(*Vec<T> v, i64 index) -> T {
+    *T p = ((v->data as i64) + (index * sizeof(T))) as *T
+    return *p
+}
+
+fn vec_set<T>(*Vec<T> v, i64 index, T value) {
+    *T p = ((v->data as i64) + (index * sizeof(T))) as *T
+    *p = value
+}
+
+fn vec_len<T>(*Vec<T> v) -> i64 {
+    return v->len
+}

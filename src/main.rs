@@ -737,10 +737,12 @@ fn main() {
         let mut extra_funcs: Vec<parser::Func> = Vec::new();
         let mut extra_structs: Vec<parser::StructDef> = Vec::new();
         let mut extra_externs: Vec<parser::ExternFunc> = Vec::new();
+        let mut extra_enums: Vec<parser::EnumDef> = Vec::new();
 
         let mut funcs: Vec<parser::Func> = Vec::new();
         let mut structs: Vec<parser::StructDef> = Vec::new();
         let mut externs: Vec<parser::ExternFunc> = Vec::new();
+        let mut enums: Vec<parser::EnumDef> = Vec::new();
 
         if !items.is_empty() {
             // selective import: only listed symbols (+ optional local alias)
@@ -761,12 +763,18 @@ fn main() {
                     if let Some(a) = local_alias { ne.name = a.clone(); } else { ne.name = name.clone(); }
                     externs.push(ne);
                     found = true;
+                } else if let Some(en) = sub_prog.enums.iter().find(|en| &en.name == name) {
+                    let mut nen = en.clone();
+                    if let Some(a) = local_alias { nen.name = a.clone(); } else { nen.name = name.clone(); }
+                    enums.push(nen);
+                    found = true;
                 }
                 if !found {
                     let mut avail: Vec<String> = Vec::new();
                     for f in &sub_prog.funcs { avail.push(f.name.clone()); }
                     for s in &sub_prog.structs { avail.push(s.name.clone()); }
                     for e in &sub_prog.externs { avail.push(e.name.clone()); }
+                    for en in &sub_prog.enums { avail.push(en.name.clone()); }
                     avail.sort();
                     avail.dedup();
                     let d = diag::Diag::new(
@@ -788,6 +796,7 @@ fn main() {
             funcs = sub_prog.funcs.clone();
             structs = sub_prog.structs.clone();
             externs = sub_prog.externs.clone();
+            enums = sub_prog.enums.clone();
         }
 
         // If aliased: also expose as alias.name
@@ -807,16 +816,23 @@ fn main() {
                 ne.name = format!("{}.{}", a, e.name);
                 extra_externs.push(ne);
             }
+            for en in &sub_prog.enums {
+                let mut nn = en.clone();
+                nn.name = format!("{}.{}", a, en.name);
+                extra_enums.push(nn);
+            }
         }
 
         funcs.extend(extra_funcs);
         structs.extend(extra_structs);
         externs.extend(extra_externs);
+        enums.extend(extra_enums);
 
         // merge imported declarations first
         let mut all_funcs = funcs; all_funcs.extend(prog.funcs); prog.funcs = all_funcs;
         let mut all_structs = structs; all_structs.extend(prog.structs); prog.structs = all_structs;
         let mut all_externs = externs; all_externs.extend(prog.externs); prog.externs = all_externs;
+        let mut all_enums = enums; all_enums.extend(prog.enums); prog.enums = all_enums;
         prog.uses.extend(sub_prog.uses.clone());
     }
 

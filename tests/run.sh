@@ -951,6 +951,63 @@ m8d1_out="$($QORXC run "$tmpdir/m8d1.qrx" 2>&1)"
 assert_eq "env/path/buf std foundations" "$(printf '9\nhello.qrx\n4\n/tmp\n14\n/tmp/hello.qrx\n10\nhello qorx\n10\nhello qorx\nnoenv')" "$m8d1_out"
 pass "std env/path/buf modules"
 
+echo "== m8d2 enums/match/sizeof/vec =="
+cat > "$tmpdir/m8d2.qrx" << 'Q'
+enum Color {
+    Red,
+    Green,
+    Blue
+}
+
+fn name(Color c) -> i32 {
+    match (c) {
+        Color.Red => { return 10 }
+        Color.Green => { return 20 }
+        _ => { return 30 }
+    }
+}
+
+struct Pair {
+    i64 a
+    i64 b
+}
+
+fn main() -> i32 {
+    Color c = Color.Blue
+    println c
+    println name(c)
+    println name(Color.Red)
+    println sizeof(i32)
+    println sizeof(Pair)
+    println alignof(Pair)
+    return 0
+}
+Q
+m8d2_out="$($QORXC run "$tmpdir/m8d2.qrx" 2>&1)"
+assert_eq "enum/match/sizeof" "$(printf '2\n30\n10\n4\n16\n8')" "$m8d2_out"
+
+cat > "$tmpdir/m8d2vec.qrx" << 'Q'
+#using <vec> as vec
+
+fn main() -> i32 {
+    vec.Vec<i32> v = vec.vec_new<i32>()
+    vec.vec_push<i32>(&v, 10)
+    vec.vec_push<i32>(&v, 20)
+    vec.vec_push<i32>(&v, 30)
+    println vec.vec_len<i32>(&v)
+    println vec.vec_get<i32>(&v, 0)
+    println vec.vec_get<i32>(&v, 2)
+    vec.vec_set<i32>(&v, 1, 99)
+    println vec.vec_get<i32>(&v, 1)
+    vec.vec_free<i32>(&v)
+    return 0
+}
+Q
+m8d2vec_out="$($QORXC run "$tmpdir/m8d2vec.qrx" 2>&1)"
+assert_eq "generic vec std" "$(printf '3\n10\n30\n99')" "$m8d2vec_out"
+pass "std generic vec module"
+
+
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
   cargo test --quiet -- --nocapture >/dev/null

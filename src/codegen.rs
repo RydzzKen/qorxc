@@ -79,9 +79,26 @@ struct Gen {
     struct_resolving: HashSet<String>,
     func_instances: HashMap<String, String>,
     pending_funcs: Vec<Func>,
+    enums: HashMap<String, crate::parser::EnumDef>,
 }
 
 impl Gen {
+    fn is_enum(&self, name:&str)->bool{ self.enums.contains_key(name) }
+    fn enum_variant_value(&self, enum_name:&str, variant:&str, span:Span)->Result<i64,Diag>{
+        let e=self.enums.get(enum_name).ok_or_else(|| Diag::new("E101", format!("unknown enum `{}`", enum_name), span))?;
+        e.variants.iter().find(|v| v.name==variant).map(|v| v.value).ok_or_else(|| Diag::new("E102", format!("enum `{}` has no variant `{}`", enum_name, variant), span))
+    }
+    fn normalize_type_name(&self, ty:&Type)->Type{
+        match ty {
+            Type::Struct(n) if self.is_enum(n)=>Type::I32,
+            Type::Ptr(i)=>Type::Ptr(Box::new(self.normalize_type_name(i))),
+            Type::Opt(i)=>Type::Opt(Box::new(self.normalize_type_name(i))),
+            Type::Err(i)=>Type::Err(Box::new(self.normalize_type_name(i))),
+            Type::Array(n,i)=>Type::Array(*n,Box::new(self.normalize_type_name(i))),
+            Type::Slice(i)=>Type::Slice(Box::new(self.normalize_type_name(i))),
+            _=>ty.clone(),
+        }
+    }
     fn fresh(&mut self,p:&str)->String{ self.n+=1; format!("{}{}",p,self.n) }
     fn line(&mut self,s:String){ if self.terminated {return;} self.body.push_str("  "); self.body.push_str(&s); self.body.push('\n'); }
     fn label(&mut self,name:&str){ self.body.push_str(&format!("{}:\n",name)); self.terminated=false; }
@@ -163,6 +180,7 @@ impl Gen {
     }
     fn llvm_for_alloca(&self, ty:&Type)->String{
         match ty {
+            Type::Struct(n) if self.is_enum(n)=>"i32".into(),
             Type::Struct(n)=>self.struct_llvm_type(n),
             Type::App(base,args)=>{ let k=self.app_struct_key(base,args); self.struct_llvm_type(&k) },
             Type::Array(n,inner)=>format!("[{} x {}]", n, llvm(inner)),
@@ -171,6 +189,7 @@ impl Gen {
     }
     fn abi_type(&self, ty:&Type)->String{
         match ty {
+            Type::Struct(n) if self.is_enum(n)=>"i32".into(),
             Type::Struct(n)=>self.struct_llvm_type(n),
             Type::App(base,args)=>{ let k=self.app_struct_key(base,args); self.struct_llvm_type(&k) },
             Type::Void=>"void".into(),
@@ -275,6 +294,7 @@ impl Gen {
     }
     fn resolve_type(&mut self, ty:&Type)->Result<Type,Diag>{
         match ty {
+            Type::Struct(n) if self.is_enum(n)=>Ok(Type::I32),
             Type::App(base,args)=>{
                 let mut rargs=Vec::new();
                 for a in args { rargs.push(self.resolve_type(a)?); }
@@ -360,6 +380,8 @@ impl Gen {
             Expr::AddrOf(inner,span)=>Expr::AddrOf(Box::new(self.rewrite_expr_types(inner,map)?),*span),
             Expr::Deref(inner,span)=>Expr::Deref(Box::new(self.rewrite_expr_types(inner,map)?),*span),
             Expr::Cast{expr,ty,span}=>Expr::Cast{expr:Box::new(self.rewrite_expr_types(expr,map)?),ty:self.rewrite_type(ty,map)?,span:*span},
+            Expr::SizeOf(ty,span)=>Expr::SizeOf(self.rewrite_type(ty,map)?,*span),
+            Expr::AlignOf(ty,span)=>Expr::AlignOf(self.rewrite_type(ty,map)?,*span),
             Expr::StructLit{name,type_args,fields,span}=>{
                 let mut rargs=Vec::new();
                 for t in type_args { rargs.push(self.rewrite_type(t,map)?); }
@@ -405,6 +427,14 @@ impl Gen {
             Stmt::DeferBlock(body)=>{ let mut b=Vec::new(); for s in body { b.push(self.rewrite_stmt_types(s,map)?); } Stmt::DeferBlock(b) }
             Stmt::Write{target,value}=>Stmt::Write{target:self.rewrite_expr_types(target,map)?,value:self.rewrite_expr_types(value,map)?},
             Stmt::Fail(e,span)=>Stmt::Fail(self.rewrite_expr_types(e,map)?,*span),
+            Stmt::Match{expr,arms,span}=>{
+                let mut narms=Vec::new();
+                for arm in arms {
+                    let mut body=Vec::new(); for st in &arm.body { body.push(self.rewrite_stmt_types(st,map)?); }
+                    narms.push(crate::parser::MatchArm{pattern:arm.pattern.clone(), body});
+                }
+                Stmt::Match{expr:self.rewrite_expr_types(expr,map)?, arms:narms, span:*span}
+            }
             Stmt::ExprStmt(e)=>Stmt::ExprStmt(self.rewrite_expr_types(e,map)?),
         })
     }
@@ -465,11 +495,18 @@ impl Gen {
             }
             Expr::AddrOf(inner,_)=>{ match self.expr_type(inner)? { Some(t)=>Some(Type::Ptr(Box::new(t))), None=>None } }
             Expr::Deref(inner,_)=>{ match self.expr_type(inner)? { Some(Type::Ptr(t))=>Some(*t), _=>None } }
-            Expr::Field{expr,field,span}=>{ let t=self.expr_type(expr)?; if let Some(n)=t.as_ref().and_then(|ty| self.struct_key_for_type(ty)) { let si=self.structs.get(&n).ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", n), *span))?; Some(si.field_index(field).ok_or_else(|| Diag::new("E102", format!("no field `{}` on `{}`", field, n), *span))?.1) } else { None } }
+            Expr::Field{expr,field,span}=>{
+                if let Expr::Var(name,_) = expr.as_ref() {
+                    if self.is_enum(name) { return Ok(Some(Type::I32)); }
+                }
+                let t=self.expr_type(expr)?; if let Some(n)=t.as_ref().and_then(|ty| self.struct_key_for_type(ty)) { let si=self.structs.get(&n).ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", n), *span))?; Some(si.field_index(field).ok_or_else(|| Diag::new("E102", format!("no field `{}` on `{}`", field, n), *span))?.1) } else { None }
+            }
             Expr::ArrowField{expr,field,span}=>{ let t=self.expr_type(expr)?; if let Some(Type::Ptr(inner))=t { if let Some(n)=self.struct_key_for_type(&inner) { let si=self.structs.get(&n).ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", n), *span))?; Some(si.field_index(field).ok_or_else(|| Diag::new("E102", format!("no field `{}` on `{}`", field, n), *span))?.1) } else {None} } else {None} }
             Expr::Index{expr,..}=>{ match self.expr_type(expr)? { Some(Type::Array(_,inner))|Some(Type::Slice(inner))=>Some(*inner), Some(Type::Ptr(inner))=>Some(*inner), _=>None } }
             Expr::Slice{expr,..}=>{ match self.expr_type(expr)? { Some(Type::Array(_,inner))=>Some(Type::Slice(inner)), Some(Type::Slice(inner))=>Some(Type::Slice(inner)), _=>None } }
             Expr::Cast{ty,..}=>Some(ty.clone()),
+            Expr::SizeOf(_,_)=>Some(Type::I64),
+            Expr::AlignOf(_,_)=>Some(Type::I64),
             Expr::StructLit{name,type_args,span,..}=>{
                 if type_args.is_empty() {
                     if self.struct_templates.contains_key(name) {
@@ -514,12 +551,24 @@ impl Gen {
             Expr::Call{name,type_args,args,span}=>self.eval_call(name,type_args,args,*span,hint),
             Expr::AddrOf(inner,span)=>self.eval_addr(inner,*span,hint),
             Expr::Deref(inner,span)=>{ let (inner_ty,_)=self.eval(inner,None)?; let pointee = match &inner_ty { Type::Ptr(t)=>t.as_ref().clone(), Type::Opt(t) if matches!(t.as_ref(), Type::Ptr(_)) => { if let Type::Ptr(p)=t.as_ref(){*p.clone()} else {return Err(Diag::new("E108","cannot dereference this value",*span));} }, _=>return Err(Diag::new("E108","cannot dereference a non-pointer value", *span)) }; let (pt,pv)=self.eval(inner,None)?; let _=pt; let vol = matches!(inner.as_ref(), Expr::Var(n,_) if self.is_volatile(n)) || self.lvalue_volatile(inner); let r=self.load_maybe(&pointee,&pv,vol); if let Some(want)=&hint { if !Self::types_compat(&pointee,want) { return Err(Self::mismatch(want,&format!("`{}`",pointee.name()),*span)); } return Ok((want.clone(),r)); } Ok((pointee,r)) }
-            Expr::Field{expr,field,span}=>self.eval_field(expr,field,*span,hint,false),
+            Expr::Field{expr,field,span}=>{
+                if let Expr::Var(name,_) = expr.as_ref() {
+                    if self.is_enum(name) {
+                        let v=self.enum_variant_value(name, field, *span)?;
+                        let out=self.int_literal(v as i128, &Type::I32, *span)?;
+                        if let Some(want)=&hint { if !Self::types_compat(want,&Type::I32) { return Err(Self::mismatch(want,"`i32`",*span)); } return Ok((want.clone(),out)); }
+                        return Ok((Type::I32,out));
+                    }
+                }
+                self.eval_field(expr,field,*span,hint,false)
+            },
             Expr::ArrowField{expr,field,span}=>self.eval_field(expr,field,*span,hint,true),
             Expr::Index{expr,index,span}=>self.eval_index(expr,index,*span,hint),
             Expr::Slice{expr,span}=>{ // return ptr (decay) for now
                 let (ty,ptr)=self.eval_lvalue(expr)?; match &ty { Type::Array(_,inner)=>{ let r=self.fresh("%t"); self.line(format!("{} = getelementptr {}, ptr {}, i64 0, i64 0", r, self.array_llvm(&ty)?, ptr)); if let Some(want)=&hint { let want_slice=Type::Slice(inner.clone()); if *want!=want_slice && *want!=Type::Ptr(inner.clone()) { return Err(Self::mismatch(want,&format!("`{}`",want_slice.name()),*span)); } } Ok((Type::Slice(inner.clone()), r)) }, Type::Slice(_)=>{ let v=self.load(&ty,&ptr); if let Some(want)=&hint { if ty!=*want { return Err(Self::mismatch(want,&format!("`{}`",ty.name()),*span)); } } Ok((ty,v)) }, _=>Err(Diag::new("E102","slice syntax `[:]` requires an array or slice", *span)) }
             }
+            Expr::SizeOf(ty,span)=>{ let ty=self.resolve_type(ty)?; let n=self.sizeof_type(&ty,*span)? as i128; let out=self.int_literal(n,&Type::I64,*span)?; if let Some(want)=&hint { if !Self::types_compat(want,&Type::I64) { return Err(Self::mismatch(want,"`i64`",*span)); } } Ok((Type::I64,out)) }
+            Expr::AlignOf(ty,span)=>{ let ty=self.resolve_type(ty)?; let n=self.alignof_type(&ty,*span)? as i128; let out=self.int_literal(n,&Type::I64,*span)?; if let Some(want)=&hint { if !Self::types_compat(want,&Type::I64) { return Err(Self::mismatch(want,"`i64`",*span)); } } Ok((Type::I64,out)) }
             Expr::Cast{expr,ty,span}=>{ let (src_ty,val)=self.eval(expr,None)?; if src_ty==*ty { return Ok((ty.clone(),val)); } // simple int->int / int->ptr / ptr->ptr casts
                 let r=self.fresh("%t"); let dst=llvm(ty); let src=llvm(&src_ty);
                 if is_int(&src_ty) && is_int(ty) {
@@ -566,6 +615,61 @@ impl Gen {
         }; Ok(ty)
     }
 
+    fn sizeof_type(&mut self, ty:&Type, span:Span)->Result<usize,Diag>{
+        match ty {
+            Type::I8|Type::U8|Type::Bool => Ok(1),
+            Type::I16|Type::U16 => Ok(2),
+            Type::I32|Type::U32 => Ok(4),
+            Type::I64|Type::U64|Type::Usize|Type::Isize|Type::Str|Type::Ptr(_)|Type::Slice(_)=>Ok(8),
+            Type::Opt(inner)=>self.sizeof_type(inner,span),
+            Type::Err(inner)=>{
+                let inner_sz=self.sizeof_type(inner,span)?;
+                Ok(8 + ((inner_sz+7)/8)*8 + 8 + 8)
+            }
+            Type::Array(n,inner)=>Ok(n * self.sizeof_type(inner,span)?),
+            Type::Struct(name)=>{
+                if self.is_enum(name) { return Ok(4); }
+                let si=self.structs.get(name).cloned().ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", name), span))?;
+                let mut off=0usize;
+                for (_,fty) in &si.fields {
+                    let a=self.alignof_type(fty,span)?;
+                    let sz=self.sizeof_type(fty,span)?;
+                    off = ((off + a - 1) / a) * a;
+                    off += sz;
+                }
+                let align=self.alignof_type(ty,span)?;
+                if align==0 { Ok(off) } else { Ok(((off + align - 1) / align) * align) }
+            }
+            Type::App(base,args)=>{
+                let key=self.instantiate_struct(base,args).map_err(|d| Diag::new(d.code,d.msg,span).with_help(d.help.unwrap_or_default()))?;
+                self.sizeof_type(&Type::Struct(key), span)
+            }
+            Type::Void=>Ok(0),
+        }
+    }
+    fn alignof_type(&mut self, ty:&Type, span:Span)->Result<usize,Diag>{
+        match ty {
+            Type::I8|Type::U8|Type::Bool => Ok(1),
+            Type::I16|Type::U16 => Ok(2),
+            Type::I32|Type::U32 => Ok(4),
+            Type::I64|Type::U64|Type::Usize|Type::Isize|Type::Str|Type::Ptr(_)|Type::Slice(_)=>Ok(8),
+            Type::Opt(inner)=>self.alignof_type(inner,span),
+            Type::Err(_)=>Ok(8),
+            Type::Array(_,inner)=>self.alignof_type(inner,span),
+            Type::Struct(name)=>{
+                if self.is_enum(name) { return Ok(4); }
+                let si=self.structs.get(name).cloned().ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", name), span))?;
+                let mut a=1usize;
+                for (_,fty) in &si.fields { a=a.max(self.alignof_type(fty,span)?); }
+                Ok(a)
+            }
+            Type::App(base,args)=>{
+                let key=self.instantiate_struct(base,args).map_err(|d| Diag::new(d.code,d.msg,span).with_help(d.help.unwrap_or_default()))?;
+                self.alignof_type(&Type::Struct(key), span)
+            }
+            Type::Void=>Ok(1),
+        }
+    }
     fn eval_binary(&mut self,op:BinOp,left:&Expr,right:&Expr,span:Span,hint:Option<Type>)->Result<(Type,String),Diag>{
         match op {
             BinOp::Add|BinOp::Sub|BinOp::Mul|BinOp::Div|BinOp::Mod => {
@@ -1114,6 +1218,75 @@ impl Gen {
                 if self.freestanding { return Err(Diag::new("E401","io stream writes are not available in freestanding mode", target.span())); }
                 self.emit_write(target,value)?;
             }
+            Stmt::Match{expr,arms,span}=>{
+                let (ty,val)=self.eval(expr,Some(Type::I32))?;
+                if ty != Type::I32 && !is_int(&ty) {
+                    return Err(Diag::new("E102", format!("match expects an integer/enum value, found `{}`", ty.name()), *span));
+                }
+                let end=self.fresh("match.end");
+                let mut next=self.fresh("match.next");
+                let mut has_wild=false;
+                let mut all_terminated=true;
+                let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
+                for (i, arm) in arms.iter().enumerate() {
+                    if has_wild {
+                        return Err(Diag::new("E102", "match arm after `_` is unreachable", *span));
+                    }
+                    let is_last = i + 1 == arms.len();
+                    match &arm.pattern {
+                        crate::parser::MatchPattern::Wildcard(_) => {
+                            has_wild = true;
+                            self.push_scope();
+                            for st in &arm.body { if self.terminated { break; } self.emit_stmt(st)?; }
+                            let arm_terminated = self.terminated;
+                            if !self.terminated { let _ = self.emit_scope_defers()?; self.br(&end); }
+                            self.pop_scope();
+                            all_terminated = all_terminated && arm_terminated;
+                        }
+                        crate::parser::MatchPattern::Int(n, pspan) => {
+                            let nv = i64::try_from(*n).map_err(|_| Diag::new("E103","match integer pattern out of range for i64", *pspan))?;
+                            if !seen.insert(nv) { return Err(Diag::new("E102", format!("duplicate match pattern `{}`", nv), *pspan)); }
+                            let then = self.fresh("match.case");
+                            let next_label = if is_last { end.clone() } else { next.clone() };
+                            let rhs = self.int_literal(nv as i128, &ty, *pspan)?;
+                            let cmp = self.fresh("%t"); self.line(format!("{} = icmp eq {} {}, {}", cmp, llvm(&ty), val, rhs));
+                            self.cond_br(&cmp, &then, &next_label);
+                            self.label(&then);
+                            self.push_scope();
+                            for st in &arm.body { if self.terminated { break; } self.emit_stmt(st)?; }
+                            let arm_terminated = self.terminated;
+                            if !self.terminated { let _ = self.emit_scope_defers()?; self.br(&end); }
+                            self.pop_scope();
+                            all_terminated = all_terminated && arm_terminated;
+                            if !is_last { self.label(&next_label); next = self.fresh("match.next"); }
+                        }
+                        crate::parser::MatchPattern::EnumVariant(en, variant, pspan) => {
+                            let nv = self.enum_variant_value(en, variant, *pspan)?;
+                            if !seen.insert(nv) { return Err(Diag::new("E102", format!("duplicate match pattern `{}.{}`", en, variant), *pspan)); }
+                            let then = self.fresh("match.case");
+                            let next_label = if is_last { end.clone() } else { next.clone() };
+                            let rhs = self.int_literal(nv as i128, &Type::I32, *pspan)?;
+                            let cmp = self.fresh("%t"); self.line(format!("{} = icmp eq {} {}, {}", cmp, llvm(&ty), val, rhs));
+                            self.cond_br(&cmp, &then, &next_label);
+                            self.label(&then);
+                            self.push_scope();
+                            for st in &arm.body { if self.terminated { break; } self.emit_stmt(st)?; }
+                            let arm_terminated = self.terminated;
+                            if !self.terminated { let _ = self.emit_scope_defers()?; self.br(&end); }
+                            self.pop_scope();
+                            all_terminated = all_terminated && arm_terminated;
+                            if !is_last { self.label(&next_label); next = self.fresh("match.next"); }
+                        }
+                    }
+                }
+                let end_used = !has_wild || !all_terminated;
+                if end_used {
+                    self.label(&end);
+                    self.terminated = has_wild && all_terminated;
+                } else {
+                    self.terminated = true;
+                }
+            }
             Stmt::ExprStmt(e)=>{ match e { Expr::Call{name,type_args,args,span}=>{ self.eval_call(name,type_args,args,*span,None)?; } _=>return Err(Diag::new("E010","expression statement is not supported", e.span())) } }
         }
         Ok(())
@@ -1159,6 +1332,12 @@ pub fn generate(prog:&Program, triple:&str, freestanding: bool)->Result<String,D
     g.freestanding = freestanding;
     g.uses = prog.uses.clone();
     g.structs.insert("Error".into(), StructInfo{ name:"Error".into(), fields:vec![("code".into(), Type::I32), ("message".into(), Type::Str)] });
+    for en in &prog.enums {
+        if g.enums.contains_key(&en.name) || g.structs.contains_key(&en.name) {
+            return Err(Diag::new("E106", format!("enum `{}` already exists", en.name), en.span));
+        }
+        g.enums.insert(en.name.clone(), en.clone());
+    }
     let mut concrete_structs=Vec::new();
     for s in &prog.structs {
         if s.name == "Error" { return Err(Diag::new("E106", "struct `Error` is built in and cannot be redefined", s.span)); }

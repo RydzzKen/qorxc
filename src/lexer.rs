@@ -31,6 +31,7 @@ pub enum Tok {
     Percent,
     PercentEq,
     Assign,
+    FatArrow,
     EqEq,
     Bang,
     BangEq,
@@ -105,6 +106,7 @@ pub fn lex(src: &str) -> Result<(Vec<Token>, Vec<Diag>), Diag> {
             '-' if at(i + 1) == Some('=') => { i += 2; Tok::MinusEq }
             '-' => { i += 1; Tok::Minus }
             '=' if at(i + 1) == Some('=') => { i += 2; Tok::EqEq }
+            '=' if at(i + 1) == Some('>') => { i += 2; Tok::FatArrow }
             '=' => { i += 1; Tok::Assign }
             '!' if at(i + 1) == Some('=') => { i += 2; Tok::BangEq }
             '!' => { i += 1; Tok::Bang }
