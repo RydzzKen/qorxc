@@ -1,0 +1,262 @@
+#using <string> as st
+#using <env> as env
+#using <alloc>
+
+extern "C" {
+    fn fopen(*u8 path, *u8 mode) -> *u8
+    fn fclose(*u8 f) -> i32
+    fn fread(*u8 buf, i64 size, i64 count, *u8 f) -> i64
+    fn fwrite(*u8 buf, i64 size, i64 count, *u8 f) -> i64
+    fn fseek(*u8 f, i64 off, i32 whence) -> i32
+    fn ftell(*u8 f) -> i64
+    fn system(*u8 cmd) -> i32
+}
+
+fn is_alpha(u8 c) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
+fn is_digit(u8 c) -> bool { return c >= 48 && c <= 57 }
+fn is_alnum(u8 c) -> bool { return is_alpha(c) || is_digit(c) }
+
+enum K { KEof, KIdent, KInt, KStr, KLParen, KRParen, KLBrace, KRBrace, KSemi, KArrow, KNl, KOther }
+
+struct P {
+    *u8 src
+    i64 n
+    i64 i
+    i32 line
+    i32 col
+    i32 kind
+    *u8 text
+    i64 len
+    i32 tline
+    i32 tcol
+    bool err
+}
+
+fn k_id(K k) -> i32 {
+    if (k == K.KEof) { return 0 }
+    if (k == K.KIdent) { return 1 }
+    if (k == K.KInt) { return 2 }
+    if (k == K.KStr) { return 3 }
+    if (k == K.KLParen) { return 4 }
+    if (k == K.KRParen) { return 5 }
+    if (k == K.KLBrace) { return 6 }
+    if (k == K.KRBrace) { return 7 }
+    if (k == K.KSemi) { return 8 }
+    if (k == K.KArrow) { return 9 }
+    if (k == K.KNl) { return 10 }
+    return 99
+}
+fn is_k(*P p, K k) -> bool { return p->kind == k_id(k) }
+fn peek(*P p) -> u8 { if (p->i >= p->n) { return 0 }; *u8 q = (p->src as i64 + p->i) as *u8; return *q }
+fn peek2(*P p) -> u8 { if (p->i + 1 >= p->n) { return 0 }; *u8 q = (p->src as i64 + p->i + 1) as *u8; return *q }
+fn adv(*P p) -> u8 { u8 c = peek(p); p->i = p->i + 1; if (c == 10) { p->line = p->line + 1; p->col = 1 } else { p->col = p->col + 1 }; return c }
+fn set_tok(*P p, K k, *u8 text, i64 len, i32 line, i32 col) { p->kind = k_id(k); p->text = text; p->len = len; p->tline = line; p->tcol = col }
+
+fn skip_ws(*P p) {
+    bool again = true
+    while (again) {
+        again = false
+        while (true) { u8 c = peek(p); if (c == 32 || c == 9 || c == 13) { adv(p); again = true } else { break } }
+        if (peek(p) == 47 && peek2(p) == 47) { while (peek(p) != 0 && peek(p) != 10) { adv(p) }; again = true }
+    }
+}
+fn next_tok(*P p) {
+    skip_ws(p)
+    i32 line = p->line
+    i32 col = p->col
+    u8 c = peek(p)
+    *u8 text = (p->src as i64 + p->i) as *u8
+    if (c == 0) { set_tok(p, K.KEof, p->src, 0, line, col); return }
+    if (is_alpha(c)) { i64 s = p->i; while (is_alnum(peek(p))) { adv(p) }; set_tok(p, K.KIdent, (p->src as i64 + s) as *u8, p->i - s, line, col); return }
+    if (is_digit(c)) { i64 s = p->i; while (is_digit(peek(p))) { adv(p) }; set_tok(p, K.KInt, (p->src as i64 + s) as *u8, p->i - s, line, col); return }
+    if (c == 34) {
+        adv(p); i64 s = p->i
+        while (peek(p) != 0 && peek(p) != 34) { if (peek(p) == 92) { adv(p) }; if (peek(p) == 0) { break }; adv(p) }
+        i64 ln = p->i - s
+        if (peek(p) == 34) { adv(p) }
+        set_tok(p, K.KStr, (p->src as i64 + s) as *u8, ln, line, col); return
+    }
+    if (c == 10) { adv(p); set_tok(p, K.KNl, text, 1, line, col); return }
+    if (c == 40) { adv(p); set_tok(p, K.KLParen, text, 1, line, col); return }
+    if (c == 41) { adv(p); set_tok(p, K.KRParen, text, 1, line, col); return }
+    if (c == 123) { adv(p); set_tok(p, K.KLBrace, text, 1, line, col); return }
+    if (c == 125) { adv(p); set_tok(p, K.KRBrace, text, 1, line, col); return }
+    if (c == 59) { adv(p); set_tok(p, K.KSemi, text, 1, line, col); return }
+    if (c == 45) { adv(p); if (peek(p) == 62) { adv(p); set_tok(p, K.KArrow, text, 2, line, col); return }; set_tok(p, K.KOther, text, 1, line, col); return }
+    adv(p); set_tok(p, K.KOther, text, 1, line, col)
+}
+fn tok_eq(*P p, *u8 s) -> bool { i64 n = st.str_length(s); if (p->len != n) { return false }; return st.equals_n(p->text, s, n) }
+fn is_ident(*P p, *u8 s) -> bool { return is_k(p, K.KIdent) && tok_eq(p, s) }
+fn eat(*P p, K k) -> bool { if (is_k(p, k)) { next_tok(p); return true }; return false }
+fn skip_nl(*P p) { while (is_k(p, K.KNl)) { next_tok(p) } }
+
+fn emit_s(*u8 out, *u8 s) { fwrite(s, 1, st.str_length(s), out) }
+fn emit_tok(*u8 out, *P p) { fwrite(p->text, 1, p->len, out) }
+fn emit_nl(*u8 out) { fwrite("\n", 1, 1, out) }
+fn emit_int(*u8 out, i64 v) {
+    if (v < 0) { emit_s(out, "-"); v = 0 - v }
+    *u8 buf = alloc(32)
+    i64 i = 0
+    if (v == 0) { fwrite("0", 1, 1, out); return }
+    while (v > 0) { i64 d = v % 10; *u8 pp = (buf as i64 + i) as *u8; *pp = (48 + d) as u8; i = i + 1; v = v / 10 }
+    while (i > 0) { i = i - 1; *u8 pp = (buf as i64 + i) as *u8; fwrite(pp, 1, 1, out) }
+}
+
+fn emit_escaped(*u8 out, *u8 text, i64 len) {
+    i64 i = 0
+    while (i < len) {
+        *u8 q = (text as i64 + i) as *u8
+        u8 c = *q
+        if (c == 92 && i + 1 < len) {
+            *u8 q2 = (text as i64 + i + 1) as *u8
+            u8 n = *q2
+            if (n == 110) { emit_s(out, "\\0A"); i = i + 2 }
+            else if (n == 116) { emit_s(out, "\\09"); i = i + 2 }
+            else if (n == 34) { emit_s(out, "\\22"); i = i + 2 }
+            else if (n == 92) { emit_s(out, "\\5C"); i = i + 2 }
+            else if (n == 48) { emit_s(out, "\\00"); i = i + 2 }
+            else { fwrite(q, 1, 1, out); i = i + 1 }
+        } else if (c == 34) { emit_s(out, "\\22"); i = i + 1 }
+        else if (c >= 32 && c <= 126) { fwrite(q, 1, 1, out); i = i + 1 }
+        else {
+            *u8 hex = "0123456789ABCDEF"
+            i32 hi = (c as i32) / 16
+            i32 lo = (c as i32) - (hi * 16)
+            emit_s(out, "\\")
+            *u8 h1 = (hex as i64 + (hi as i64)) as *u8
+            *u8 h2 = (hex as i64 + (lo as i64)) as *u8
+            fwrite(h1, 1, 1, out); fwrite(h2, 1, 1, out); i = i + 1
+        }
+    }
+}
+
+fn main() -> i32 {
+    *u8 inpath = env.get("QORX_SELFHOST_INPUT")
+    if (inpath == 0 as *u8) { inpath = "examples/hello.qrx" }
+    *u8 outbin = env.get("QORX_SELFHOST_OUT")
+    if (outbin == 0 as *u8) { outbin = "/tmp/qorx_selfout" }
+
+    *u8 f = fopen(inpath, "rb")
+    if (f == 0 as *u8) { print "error: cannot read file: "; println inpath; return 1 }
+    fseek(f, 0, 2)
+    i64 size = ftell(f)
+    fseek(f, 0, 0)
+    *u8 src = alloc(size + 1)
+    fread(src, 1, size, f)
+    *u8 endp = (src as i64 + size) as *u8
+    *endp = 0
+    fclose(f)
+
+    // pass 1: emit string globals
+    *u8 gl_path = "/tmp/qorx_self_gl.ll"
+    *u8 bd_path = "/tmp/qorx_self_bd.ll"
+    *u8 gl = fopen(gl_path, "wb")
+    *u8 bd = fopen(bd_path, "wb")
+    if (gl == 0 as *u8 || bd == 0 as *u8) { println "error: cannot create temp files"; return 1 }
+
+    P p = P { src: src, n: st.str_length(src), i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
+    next_tok(&p)
+    i32 strn = 0
+    while (!is_k(&p, K.KEof)) {
+        if (is_k(&p, K.KStr)) {
+            emit_s(gl, "@.s"); emit_int(gl, strn as i64); emit_s(gl, " = private unnamed_addr constant [")
+            emit_int(gl, p.len + 1); emit_s(gl, " x i8] c\"")
+            emit_escaped(gl, p.text, p.len)
+            emit_s(gl, "\\00\"\n")
+            strn = strn + 1
+        }
+        next_tok(&p)
+    }
+
+    // pass 2: codegen tiny subset
+    P q = P { src: src, n: st.str_length(src), i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
+    next_tok(&q)
+    emit_s(bd, "declare i32 @printf(ptr, ...)\n")
+    emit_s(bd, "define i32 @main() {{\n")
+    skip_nl(&q)
+
+    // expect: fn main() -> i32 { ... }
+    if (is_ident(&q, "fn")) { next_tok(&q) }
+    if (is_k(&q, K.KIdent)) { next_tok(&q) } // name
+    if (eat(&q, K.KLParen)) { while (!is_k(&q, K.KRParen) && !is_k(&q, K.KEof)) { next_tok(&q) }; eat(&q, K.KRParen) }
+    if (is_k(&q, K.KArrow)) { next_tok(&q); if (is_k(&q, K.KIdent)) { next_tok(&q) } }
+    if (!eat(&q, K.KLBrace)) { println "error: expected function body"; return 1 }
+    skip_nl(&q)
+
+    i32 tmp = 0
+    i32 stri = 0
+    bool done = false
+    while (!is_k(&q, K.KRBrace) && !is_k(&q, K.KEof) && !done) {
+        if (is_ident(&q, "println") || is_ident(&q, "print")) {
+            bool nl = is_ident(&q, "println")
+            next_tok(&q)
+            if (is_k(&q, K.KStr)) {
+                // print string
+                i64 slen = q.len + 1
+                emit_s(bd, "  %t"); emit_int(bd, tmp as i64); emit_s(bd, " = getelementptr ["); emit_int(bd, slen); emit_s(bd, " x i8], ptr @.s"); emit_int(bd, stri as i64); emit_s(bd, ", i32 0, i32 0\n")
+                emit_s(bd, "  call i32 (ptr, ...) @printf(ptr @.fmt_s, ptr %t"); emit_int(bd, tmp as i64); emit_s(bd, ")\n")
+                tmp = tmp + 1
+                if (nl) { emit_s(bd, "  call i32 (ptr, ...) @printf(ptr @.fmt_nl)\n") }
+                stri = stri + 1
+                next_tok(&q)
+            } else if (is_k(&q, K.KInt)) {
+                emit_s(bd, "  call i32 (ptr, ...) @printf(ptr @.fmt_i, i64 "); emit_tok(bd, &q); emit_s(bd, ")\n")
+                if (nl) { emit_s(bd, "  call i32 (ptr, ...) @printf(ptr @.fmt_nl)\n") }
+                next_tok(&q)
+            } else if (is_k(&q, K.KIdent)) {
+                // treat as integer ident not supported in subset; print 0
+                emit_s(bd, "  call i32 (ptr, ...) @printf(ptr @.fmt_i, i64 0)\n")
+                if (nl) { emit_s(bd, "  call i32 (ptr, ...) @printf(ptr @.fmt_nl)\n") }
+                next_tok(&q)
+            } else {
+                next_tok(&q)
+            }
+        } else if (is_ident(&q, "return")) {
+            next_tok(&q)
+            if (is_k(&q, K.KInt)) { emit_s(bd, "  ret i32 "); emit_tok(bd, &q); emit_nl(bd); next_tok(&q) }
+            else { emit_s(bd, "  ret i32 0\n") }
+            done = true
+        } else {
+            next_tok(&q)
+        }
+        skip_nl(&q)
+    }
+    if (!done) { emit_s(bd, "  ret i32 0\n") }
+    emit_s(bd, "}}\n")
+    emit_s(gl, "@.fmt_s = private unnamed_addr constant [3 x i8] c\"%s\\00\"\n")
+    emit_s(gl, "@.fmt_i = private unnamed_addr constant [5 x i8] c\"%lld\\00\"\n")
+    emit_s(gl, "@.fmt_nl = private unnamed_addr constant [2 x i8] c\"\\0A\\00\"\n")
+
+    fclose(gl)
+    fclose(bd)
+
+    // concat gl + bd -> out.ll
+    *u8 ll_path = "/tmp/qorx_selfout.ll"
+    *u8 out = fopen(ll_path, "wb")
+    *u8 g1 = fopen(gl_path, "rb")
+    *u8 b1 = fopen(bd_path, "rb")
+    if (out == 0 as *u8 || g1 == 0 as *u8 || b1 == 0 as *u8) { println "error: cannot open temp files"; return 1 }
+    *u8 buf = alloc(4096)
+    i64 rn = fread(buf, 1, 4096, g1)
+    while (rn > 0) { fwrite(buf, 1, rn, out); rn = fread(buf, 1, 4096, g1) }
+    rn = fread(buf, 1, 4096, b1)
+    while (rn > 0) { fwrite(buf, 1, rn, out); rn = fread(buf, 1, 4096, b1) }
+    fclose(g1); fclose(b1); fclose(out)
+
+    // invoke clang
+    *u8 cmd = alloc(1024)
+    // build: clang -x ir /tmp/qorx_selfout.ll -o <outbin>
+    *u8 pfx = "clang -x ir /tmp/qorx_selfout.ll -o "
+    i64 ci = 0
+    i64 pn = st.str_length(pfx)
+    while (ci < pn) { *u8 sp = (pfx as i64 + ci) as *u8; *u8 dp = (cmd as i64 + ci) as *u8; *dp = *sp; ci = ci + 1 }
+    i64 j = 0
+    i64 mn = st.str_length(outbin)
+    while (j <= mn) { *u8 sp2 = (outbin as i64 + j) as *u8; *u8 dp2 = (cmd as i64 + pn + j) as *u8; *dp2 = *sp2; j = j + 1 }
+    print "cmd: "
+    println cmd
+    i32 rc = system(cmd)
+    if (rc != 0) { println "error: clang failed"; return 1 }
+    println "== OK =="
+    return 0
+}

@@ -183,8 +183,18 @@ impl Gen {
     fn load_maybe(&mut self,ty:&Type,ptr:&str,vol:bool)->String{ let r=self.fresh("%t"); let t=self.llvm_for_alloca(ty); if vol { self.line(format!("{} = load volatile {}, ptr {}", r, t, ptr)); } else { self.line(format!("{} = load {}, ptr {}", r, t, ptr)); } r }
     fn store(&mut self,ty:&Type,val:&str,ptr:&str){ self.store_maybe(ty,val,ptr,false) }
     fn store_maybe(&mut self,ty:&Type,val:&str,ptr:&str,vol:bool){ let t=self.llvm_for_alloca(ty); if vol { self.line(format!("store volatile {} {}, ptr {}", t, val, ptr)); } else { self.line(format!("store {} {}, ptr {}", t, val, ptr)); } }
+    fn llvm_layout(&self, ty:&Type)->String{
+        match ty {
+            Type::Struct(n) if self.is_enum(n) && !self.enum_has_payload(n)=>"i32".into(),
+            Type::Struct(n) if self.is_enum(n)=>self.enum_llvm_type(n),
+            Type::Struct(n)=>self.struct_llvm_type(n),
+            Type::App(base,args)=>{ let k=self.app_struct_key(base,args); self.struct_llvm_type(&k) },
+            Type::Array(n,inner)=>format!("[{} x {}]", n, self.llvm_layout(inner)),
+            _=>llvm(ty)
+        }
+    }
     fn struct_llvm_type(&self, name:&str)->String{
-        if let Some(si)=self.structs.get(name){ let fields:Vec<String>=si.fields.iter().map(|(_,t)| llvm(t)).collect(); format!("{{ {} }}", fields.join(", ")) } else { "ptr".into() }
+        if let Some(si)=self.structs.get(name){ let fields:Vec<String>=si.fields.iter().map(|(_,t)| self.llvm_layout(t)).collect(); format!("{{ {} }}", fields.join(", ")) } else { "ptr".into() }
     }
     fn struct_key_for_type(&self, ty:&Type)->Option<String>{
         match ty {
@@ -223,7 +233,7 @@ impl Gen {
             Type::Struct(n) if self.is_enum(n)=>self.enum_llvm_type(n),
             Type::Struct(n)=>self.struct_llvm_type(n),
             Type::App(base,args)=>{ let k=self.app_struct_key(base,args); self.struct_llvm_type(&k) },
-            Type::Array(n,inner)=>format!("[{} x {}]", n, llvm(inner)),
+            Type::Array(n,inner)=>format!("[{} x {}]", n, self.llvm_layout(inner)),
             _=>llvm(ty)
         }
     }
@@ -976,14 +986,14 @@ impl Gen {
     fn index_ptr(&mut self,expr:&Expr,index:&Expr,span:Span)->Result<(Type,String),Diag>{
         let (arr_ty,arr_ptr)=self.eval_lvalue(expr)?; let (_,idx)=self.eval(index,Some(Type::I64)).or_else(|_| self.eval(index,Some(Type::I32)))?;
         match &arr_ty { Type::Array(_,inner)=>{ let r=self.fresh("%t"); self.line(format!("{} = getelementptr {}, ptr {}, i64 0, {} {}", r, self.array_llvm_t(&arr_ty), arr_ptr, if idx.parse::<i128>().is_ok(){"i64"}else{"i64"}, idx)); Ok((*inner.clone(),r)) }
-            Type::Slice(inner)=>{ let base=self.load(&Type::Ptr(inner.clone()), &arr_ptr); let r=self.fresh("%t"); self.line(format!("{} = getelementptr {}, ptr {}, {} {}", r, llvm(inner), base, "i64", idx)); Ok((inner.as_ref().clone(),r)) }
-            Type::Ptr(inner)=>{ let base=self.load(&Type::Ptr(inner.clone()), &arr_ptr); let r=self.fresh("%t"); self.line(format!("{} = getelementptr {}, ptr {}, i64 {}", r, llvm(inner), base, idx)); Ok((inner.as_ref().clone(),r)) }
+            Type::Slice(inner)=>{ let base=self.load(&Type::Ptr(inner.clone()), &arr_ptr); let r=self.fresh("%t"); self.line(format!("{} = getelementptr {}, ptr {}, {} {}", r, self.llvm_layout(inner), base, "i64", idx)); Ok((inner.as_ref().clone(),r)) }
+            Type::Ptr(inner)=>{ let base=self.load(&Type::Ptr(inner.clone()), &arr_ptr); let r=self.fresh("%t"); self.line(format!("{} = getelementptr {}, ptr {}, i64 {}", r, self.llvm_layout(inner), base, idx)); Ok((inner.as_ref().clone(),r)) }
             _=>Err(Diag::new("E102","indexing requires array, slice, or pointer", span)) }
     }
     fn eval_index(&mut self,expr:&Expr,index:&Expr,span:Span,hint:Option<Type>)->Result<(Type,String),Diag>{ let (ty,ptr)=self.index_ptr(expr,index,span)?; let vol = matches!(expr, Expr::Var(n,_) if self.is_volatile(n)) || self.lvalue_volatile(expr); let v=self.load_maybe(&ty,&ptr,vol); if let Some(want)=&hint { if !Self::types_compat(&ty,want) { return Err(Self::mismatch(want,&format!("`{}`",ty.name()),span)); } return Ok((want.clone(),v)); } Ok((ty,v)) }
 
-    fn struct_llvm(&self,si:&StructInfo)->String{ let fields:Vec<String>=si.fields.iter().map(|(_,t)| llvm(t)).collect(); format!("{{ {} }}", fields.join(", ")) }
-    fn array_llvm_t(&self,ty:&Type)->String{ match ty { Type::Array(n,inner)=>format!("[{} x {}]", n, llvm(inner)), _=>"".into() } }
+    fn struct_llvm(&self,si:&StructInfo)->String{ let fields:Vec<String>=si.fields.iter().map(|(_,t)| self.llvm_layout(t)).collect(); format!("{{ {} }}", fields.join(", ")) }
+    fn array_llvm_t(&self,ty:&Type)->String{ match ty { Type::Array(n,inner)=>format!("[{} x {}]", n, self.llvm_layout(inner)), _=>"".into() } }
 
     fn eval_struct_lit(&mut self,name:&str,type_args:&[Type],fields:&[(String,Expr)],span:Span,hint:Option<Type>)->Result<(Type,String),Diag>{
         let key = if !type_args.is_empty() {

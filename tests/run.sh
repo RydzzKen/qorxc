@@ -1108,6 +1108,45 @@ m8d2map_out="$($QORXC run "$tmpdir/m8d2map.qrx" 2>&1)"
 assert_eq "strmap + string api" "$(printf '30\ntrue\nfalse\n2\ntrue\ntrue\ntrue\nhello world\n-42\ntrue\nhi')" "$m8d2map_out"
 pass "strmap + richer string api"
 
+cat > "$tmpdir/nested_struct.qrx" << 'Q'
+struct A { *i64 p
+    i64 n
+}
+struct Inner { i64 a
+    i64 b
+    i64 c }
+struct Outer { Inner x
+    i64 y }
+struct B { A a }
+fn mk() -> B { return B { a: A { p: 0 as *i64, n: 7 } } }
+fn main() -> i32 {
+    B b = mk()
+    println b.a.n
+    Outer o = Outer { x: Inner { a: 1, b: 2, c: 3 }, y: 4 }
+    println o.x.a
+    println o.x.b
+    println o.x.c
+    println o.y
+    return 0
+}
+Q
+nested_out="$($QORXC run "$tmpdir/nested_struct.qrx" 2>&1)"
+assert_eq "nested struct codegen" "$(printf '7\n1\n2\n3\n4')" "$nested_out"
+pass "nested struct codegen"
+
+# M8d4 bootstrap: self-hosted compiler subset can emit LLVM IR and drive clang
+"$QORXC" selfhost/src/compiler.qrx -o "$tmpdir/qorxselfc"
+cat > "$tmpdir/hs_hello.qrx" << 'Q'
+fn main() -> i32 {
+    println "hello from qorx selfhost compiler"
+    return 0
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_hello.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_test.log 2>&1
+hs_out="$($tmpdir/hs_out 2>&1)"
+assert_eq "selfhost compiler subset" "hello from qorx selfhost compiler" "$hs_out"
+pass "selfhost compiler subset"
+
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
   cargo test --quiet -- --nocapture >/dev/null

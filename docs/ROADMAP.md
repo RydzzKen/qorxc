@@ -53,7 +53,7 @@ M4 includes local module loading (`#using "./file.qrx"`), namespace/alias module
 | M8c | Windows target support | Windows-target IR/objects build; hosted binaries link when mingw-w64 is installed | `[~]` bootstrap |
 | M8d1 | Self-hosting foundations (stdlib/compiler utilities) | `std/fs`, `std/string`, path/env/process helpers, and growable byte buffer utilities are usable for compiler code | `[~]` bootstrap |
 | M8d2 | Language/stdlib prerequisites for compiler code | Enums/match (or equivalent tagged unions), collections/maps, and richer string/byte APIs needed by compiler data structures | `[~]` bootstrap (payload enum + map/string APIs added) |
-| M8d3 | Self-hosted frontend prototype | Lexer + parser written in Qorx can parse a compiler subset and emit diagnostics/AST dumps | `[~]` bootstrap |
+| M8d3 | Self-hosted frontend prototype | Lexer + parser written in Qorx can parse a compiler subset and emit diagnostics/AST dumps | `[x]` |
 | M8d4 | Self-hosted codegen/driver bootstrap | Qorx-written compiler subset can emit LLVM IR and drive clang for simple programs | `[ ]` |
 | M8d5 | Full self-host | Qorx-written compiler can build the current compiler and pass the test suite | `[ ]` |
 
@@ -70,7 +70,8 @@ M8c ships target aliases (`windows`/`win64`/`windows-x86`/`windows-arm64`/`linux
 M8d (self-hosting) is split into stages:
 - M8d1 foundations: `std/fs.qrx`, `std/string.qrx`, `std/env.qrx`, `std/path.qrx`, and `std/buf.qrx` are added (bootstrap). Still missing argv/argc helpers and richer file metadata APIs.
 - M8d2 prerequisites: C-like `enum` + `match`, enum payloads with match binding (`Variant(x)`), `sizeof/alignof`, generic `std/vec.qrx`, `std/map.qrx` (`StrMapI64`), and richer `std/string` APIs (bootstrap). Still missing richer pattern matching/ergonomics, broader collections, and more compiler-oriented APIs.
-- M8d3 frontend prototype: `selfhost/src/main.qrx` implements a lexer + recursive-descent parser in Qorx for a compiler subset (fn/struct/enum/extern/using/let/if/while/match/expr basics) and emits AST dumps + diagnostics.
+- M8d3 frontend prototype: `selfhost/src/main.qrx` implements a lexer + recursive-descent parser in Qorx for a compiler subset (fn/struct/enum/extern/using/let/if/while/match/expr basics), emits AST dumps + diagnostics, and self-parses to `== OK ==`.
+- M8d4 bootstrap subset: `selfhost/src/compiler.qrx` (written in Qorx) compiles a tiny subset (`fn main`, `print/println` string/int, `return` int) to LLVM IR and drives `clang` to produce a runnable binary.
 - M8d4 codegen/driver bootstrap: emit LLVM IR and invoke clang from Qorx.
 - M8d5 full self-host: Qorx compiler builds itself and passes tests.
 
