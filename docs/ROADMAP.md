@@ -55,7 +55,7 @@ M4 includes local module loading (`#using "./file.qrx"`), namespace/alias module
 | M8d2 | Language/stdlib prerequisites for compiler code | Enums/match (or equivalent tagged unions), collections/maps, and richer string/byte APIs needed by compiler data structures | `[~]` bootstrap (payload enum + map/string APIs added) |
 | M8d3 | Self-hosted frontend prototype | Lexer + parser written in Qorx can parse a compiler subset and emit diagnostics/AST dumps | `[x]` |
 | M8d4 | Self-hosted codegen/driver bootstrap | Qorx-written compiler subset can emit LLVM IR and drive clang for simple programs | `[ ]` |
-| M8d5 | Full self-host | Qorx-written compiler can build the current compiler and pass the test suite | `[ ]` |
+| M8d5 | Full self-host | Qorx-written compiler can build the current compiler and pass the test suite | `[ ]` split into M8d5-A..F |
 
 M6 bootstrap ships `std/net.qrx`, `std/alloc.qrx`, `std/core/simd.qrx`, and `std/process.qrx` with examples. APIs may become method-based/lower-level later.
 
@@ -83,7 +83,15 @@ M8d (self-hosting) is split into stages:
   - M8d4-E is bootstrap-level (basic enum ordinals, simple match equality arms, `as` cast parsing, richer decl/extern signatures, top-level decl skipping for struct/enum/extern/#using tolerance).
   - M8d4-F gate is satisfied at bootstrap level (selfhost compiler can compile/run small compiler-like subset programs end-to-end), but full M8d5 still requires much broader feature/codegen coverage.
 - M8d4 codegen/driver bootstrap: emit LLVM IR and invoke clang from Qorx.
-- M8d5 full self-host: Qorx compiler builds itself and passes tests.
+- M8d5 split (full self-host):
+  - [ ] **M8d5-A**: Qorx-written frontend parity for compiler-needed syntax (lexer/parser/AST, diagnostics baseline)
+  - [ ] **M8d5-B**: semantic/name resolution + type system core in Qorx (enough for compiler code subset)
+  - [ ] **M8d5-C**: LLVM codegen parity in Qorx for required features (struct/enum/match/ptr/arrays/slices/casts/calls/extern)
+  - [ ] **M8d5-D**: driver/CLI/module-import/file IO/build flow parity (can build multi-file Qorx projects)
+  - [ ] **M8d5-E**: bootstrap compile of Qorx compiler source with Qorx compiler (self-build succeeds)
+  - [ ] **M8d5-F**: self-host passes test suite and stabilizes (regressions fixed, docs updated)
+- M8d5 notes:
+  - This is a large milestone; A-D are capability parity work, E-F are bootstrap/stabilization loops.
 
 ## Phase 4 — Memory safety and ownership (planned)
 
