@@ -1,0 +1,739 @@
+#using <string> as st
+#using <env> as env
+#using <alloc>
+
+extern "C" {
+    fn putchar(i32 c) -> i32
+    fn fopen(*u8 path, *u8 mode) -> *u8
+    fn fclose(*u8 f) -> i32
+    fn fread(*u8 buf, i64 size, i64 count, *u8 f) -> i64
+    fn fseek(*u8 f, i64 off, i32 whence) -> i32
+    fn ftell(*u8 f) -> i64
+}
+
+fn is_alpha(u8 c) -> bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+fn is_digit(u8 c) -> bool { return c >= 48 && c <= 57 }
+fn is_alnum(u8 c) -> bool { return is_alpha(c) || is_digit(c) }
+
+enum TokKind {
+    Eof
+    Ident
+    Int
+    StrLit
+    LParen
+    RParen
+    LBrace
+    RBrace
+    LBracket
+    RBracket
+    Comma
+    Colon
+    Semicolon
+    Dot
+    Eq
+    EqEq
+    BangEq
+    LtEq
+    GtEq
+    Amp
+    AmpAmp
+    PipePipe
+    Arrow
+    Plus
+    Minus
+    Star
+    Slash
+    Lt
+    Gt
+    Bang
+    Hash
+    Newline
+    Other
+}
+
+struct Token {
+    TokKind kind
+    *u8 text
+    i64 len
+    i32 line
+    i32 col
+}
+struct Lexer {
+    *u8 src
+    i64 n
+    i64 i
+    i32 line
+    i32 col
+}
+struct Parser {
+    *u8 src
+    i64 n
+    i64 i
+    i32 lx_line
+    i32 lx_col
+    TokKind cur_kind
+    *u8 cur_text
+    i64 cur_len
+    i32 cur_line
+    i32 cur_col
+    bool had_error
+}
+
+fn tk(TokKind kind, *u8 text, i64 len, i32 line, i32 col) -> Token {
+    return Token { kind: kind, text: text, len: len, line: line, col: col }
+}
+
+fn lx_init(*Parser lx, *u8 src) {
+    lx->src = src
+    lx->n = st.str_length(src)
+    lx->i = 0
+    lx->lx_line = 1
+    lx->lx_col = 1
+}
+
+fn lx_peek(*Parser lx) -> u8 {
+    if (lx->i >= lx->n) { return 0 }
+    *u8 p = (lx->src as i64 + lx->i) as *u8
+    return *p
+}
+
+fn lx_peek2(*Parser lx) -> u8 {
+    if (lx->i + 1 >= lx->n) { return 0 }
+    *u8 p = (lx->src as i64 + lx->i + 1) as *u8
+    return *p
+}
+
+fn lx_adv(*Parser lx) -> u8 {
+    u8 c = lx_peek(lx)
+    lx->i = lx->i + 1
+    if (c == 10) {
+        lx->lx_line = lx->lx_line + 1
+        lx->lx_col = 1
+    } else {
+        lx->lx_col = lx->lx_col + 1
+    }
+    return c
+}
+
+fn lx_skip(*Parser lx) {
+    bool again = true
+    while (again) {
+        again = false
+        while (true) {
+            u8 c = lx_peek(lx)
+            if (c == 32 || c == 9 || c == 13) {
+                lx_adv(lx)
+                again = true
+            } else {
+                break
+            }
+        }
+        if (lx_peek(lx) == 47 && lx_peek2(lx) == 47) {
+            while (lx_peek(lx) != 0 && lx_peek(lx) != 10) {
+                lx_adv(lx)
+            }
+            again = true
+        }
+    }
+}
+
+fn lx_next(*Parser lx) -> Token {
+    lx_skip(lx)
+    i32 line = lx->lx_line
+    i32 col = lx->lx_col
+    u8 c = lx_peek(lx)
+    *u8 text = (lx->src as i64 + lx->i) as *u8
+    if (c == 0) { return tk(TokKind.Eof, lx->src, 0, line, col) }
+    if (is_alpha(c)) {
+        i64 s = lx->i
+        while (is_alnum(lx_peek(lx))) { lx_adv(lx) }
+        return tk(TokKind.Ident, (lx->src as i64 + s) as *u8, lx->i - s, line, col)
+    }
+    if (is_digit(c)) {
+        i64 s = lx->i
+        while (is_digit(lx_peek(lx))) { lx_adv(lx) }
+        return tk(TokKind.Int, (lx->src as i64 + s) as *u8, lx->i - s, line, col)
+    }
+    if (c == 34) {
+        lx_adv(lx)
+        i64 s = lx->i
+        while (lx_peek(lx) != 0 && lx_peek(lx) != 34) {
+            if (lx_peek(lx) == 92) { lx_adv(lx) }
+            if (lx_peek(lx) == 0) { break }
+            lx_adv(lx)
+        }
+        i64 n = lx->i - s
+        if (lx_peek(lx) == 34) { lx_adv(lx) }
+        return tk(TokKind.StrLit, (lx->src as i64 + s) as *u8, n, line, col)
+    }
+    if (c == 10) { lx_adv(lx); return tk(TokKind.Newline, text, 1, line, col) }
+    if (c == 40) { lx_adv(lx); return tk(TokKind.LParen, text, 1, line, col) }
+    if (c == 41) { lx_adv(lx); return tk(TokKind.RParen, text, 1, line, col) }
+    if (c == 123) { lx_adv(lx); return tk(TokKind.LBrace, text, 1, line, col) }
+    if (c == 125) { lx_adv(lx); return tk(TokKind.RBrace, text, 1, line, col) }
+    if (c == 91) { lx_adv(lx); return tk(TokKind.LBracket, text, 1, line, col) }
+    if (c == 93) { lx_adv(lx); return tk(TokKind.RBracket, text, 1, line, col) }
+    if (c == 44) { lx_adv(lx); return tk(TokKind.Comma, text, 1, line, col) }
+    if (c == 58) { lx_adv(lx); return tk(TokKind.Colon, text, 1, line, col) }
+    if (c == 59) { lx_adv(lx); return tk(TokKind.Semicolon, text, 1, line, col) }
+    if (c == 46) { lx_adv(lx); return tk(TokKind.Dot, text, 1, line, col) }
+    if (c == 43) { lx_adv(lx); return tk(TokKind.Plus, text, 1, line, col) }
+    if (c == 45) {
+        lx_adv(lx)
+        if (lx_peek(lx) == 62) { lx_adv(lx); return tk(TokKind.Arrow, text, 2, line, col) }
+        return tk(TokKind.Minus, text, 1, line, col)
+    }
+    if (c == 42) { lx_adv(lx); return tk(TokKind.Star, text, 1, line, col) }
+    if (c == 47) { lx_adv(lx); return tk(TokKind.Slash, text, 1, line, col) }
+    if (c == 60) {
+        lx_adv(lx)
+        if (lx_peek(lx) == 61) { lx_adv(lx); return tk(TokKind.LtEq, text, 2, line, col) }
+        return tk(TokKind.Lt, text, 1, line, col)
+    }
+    if (c == 62) {
+        lx_adv(lx)
+        if (lx_peek(lx) == 61) { lx_adv(lx); return tk(TokKind.GtEq, text, 2, line, col) }
+        return tk(TokKind.Gt, text, 1, line, col)
+    }
+    if (c == 33) {
+        lx_adv(lx)
+        if (lx_peek(lx) == 61) { lx_adv(lx); return tk(TokKind.BangEq, text, 2, line, col) }
+        return tk(TokKind.Bang, text, 1, line, col)
+    }
+    if (c == 61) {
+        lx_adv(lx)
+        if (lx_peek(lx) == 61) { lx_adv(lx); return tk(TokKind.EqEq, text, 2, line, col) }
+        return tk(TokKind.Eq, text, 1, line, col)
+    }
+    if (c == 38) {
+        lx_adv(lx)
+        if (lx_peek(lx) == 38) { lx_adv(lx); return tk(TokKind.AmpAmp, text, 2, line, col) }
+        return tk(TokKind.Amp, text, 1, line, col)
+    }
+    if (c == 124) {
+        lx_adv(lx)
+        if (lx_peek(lx) == 124) { lx_adv(lx); return tk(TokKind.PipePipe, text, 2, line, col) }
+        return tk(TokKind.Other, text, 1, line, col)
+    }
+    if (c == 35) { lx_adv(lx); return tk(TokKind.Hash, text, 1, line, col) }
+    lx_adv(lx)
+    return tk(TokKind.Other, text, 1, line, col)
+}
+
+fn kind_name(TokKind k) -> *u8 {
+    match (k) {
+        TokKind.Eof: { return "Eof" }
+        TokKind.Ident: { return "Ident" }
+        TokKind.Int: { return "Int" }
+        TokKind.StrLit: { return "Str" }
+        TokKind.LParen: { return "LParen" }
+        TokKind.RParen: { return "RParen" }
+        TokKind.LBrace: { return "LBrace" }
+        TokKind.RBrace: { return "RBrace" }
+        TokKind.LBracket: { return "LBracket" }
+        TokKind.RBracket: { return "RBracket" }
+        TokKind.Comma: { return "Comma" }
+        TokKind.Colon: { return "Colon" }
+        TokKind.Semicolon: { return "Semicolon" }
+        TokKind.Dot: { return "Dot" }
+        TokKind.Eq: { return "Eq" }
+        TokKind.EqEq: { return "EqEq" }
+        TokKind.BangEq: { return "BangEq" }
+        TokKind.LtEq: { return "LtEq" }
+        TokKind.GtEq: { return "GtEq" }
+        TokKind.Amp: { return "Amp" }
+        TokKind.AmpAmp: { return "AmpAmp" }
+        TokKind.PipePipe: { return "PipePipe" }
+        TokKind.Arrow: { return "Arrow" }
+        TokKind.Plus: { return "Plus" }
+        TokKind.Minus: { return "Minus" }
+        TokKind.Star: { return "Star" }
+        TokKind.Slash: { return "Slash" }
+        TokKind.Lt: { return "Lt" }
+        TokKind.Gt: { return "Gt" }
+        TokKind.Bang: { return "Bang" }
+        TokKind.Hash: { return "Hash" }
+        TokKind.Newline: { return "Newline" }
+        _: { return "Other" }
+    }
+}
+
+fn tok_eq(Token t, *u8 s) -> bool {
+    i64 n = st.str_length(s)
+    if (t.len != n) { return false }
+    return st.equals_n(t.text, s, n)
+}
+
+fn tok_eq_p(*Parser p, *u8 s) -> bool {
+    i64 n = st.str_length(s)
+    if (p->cur_len != n) { return false }
+    return st.equals_n(p->cur_text, s, n)
+}
+
+fn print_text(Token t) {
+    i64 i = 0
+    while (i < t.len) {
+        *u8 ptr = (t.text as i64 + i) as *u8
+        putchar(*ptr as i32)
+        i = i + 1
+    }
+}
+
+fn print_text_p(*Parser p) {
+    i64 i = 0
+    while (i < p->cur_len) {
+        *u8 ptr = (p->cur_text as i64 + i) as *u8
+        putchar(*ptr as i32)
+        i = i + 1
+    }
+}
+
+fn is_kind(Token t, TokKind k) -> bool {
+    *u8 a = kind_name(t.kind)
+    *u8 b = kind_name(k)
+    return st.str_equal(a, b)
+}
+
+fn is_kind_p(*Parser p, TokKind k) -> bool {
+    *u8 a = kind_name(p->cur_kind)
+    *u8 b = kind_name(k)
+    return st.str_equal(a, b)
+}
+
+fn is_kind_tok_val(TokKind a, TokKind b) -> bool {
+    *u8 sa = kind_name(a)
+    *u8 sb = kind_name(b)
+    return st.str_equal(sa, sb)
+}
+
+fn ps_set_cur(*Parser p, Token t) {
+    p->cur_kind = t.kind
+    p->cur_text = t.text
+    p->cur_len = t.len
+    p->cur_line = t.line
+    p->cur_col = t.col
+}
+
+fn ps_init(*Parser p, *u8 src) {
+    lx_init(p, src)
+    ps_set_cur(p, lx_next(p))
+    p->had_error = false
+}
+
+fn ps_adv(*Parser p) {
+    ps_set_cur(p, lx_next(p))
+}
+
+fn ps_eat(*Parser p, TokKind k) -> bool {
+    if (is_kind_p(p, k)) {
+        ps_adv(p)
+        return true
+    }
+    return false
+}
+
+fn ps_is_ident(*Parser p, *u8 s) -> bool {
+    return is_kind_p(p, TokKind.Ident) && tok_eq_p(p, s)
+}
+
+fn ps_eat_ident(*Parser p, *u8 s) -> bool {
+    if (ps_is_ident(p, s)) {
+        ps_adv(p)
+        return true
+    }
+    return false
+}
+
+fn ps_skip_nl(*Parser p) {
+    while (is_kind_p(p, TokKind.Newline)) { ps_adv(p) }
+}
+
+fn diag(*Parser p, *u8 msg) {
+    p->had_error = true
+    print "error: "
+    print msg
+    print " at line "
+    println p->cur_line
+}
+
+fn parse_unary(*Parser p) {
+    if (is_kind_p(p, TokKind.Minus) || is_kind_p(p, TokKind.Bang) || is_kind_p(p, TokKind.Star) || is_kind_p(p, TokKind.Amp)) {
+        ps_adv(p)
+        parse_unary(p)
+        return
+    }
+    parse_postfix(p)
+}
+
+fn parse_struct_lit(*Parser p) {
+    if (!ps_eat(p, TokKind.LBrace)) { return }
+    println "structlit {"
+    ps_skip_nl(p)
+    while (!is_kind_p(p, TokKind.RBrace) && !is_kind_p(p, TokKind.Eof)) {
+        if (is_kind_p(p, TokKind.Ident)) { print "field: "; print_text_p(p); println ""; ps_adv(p) }
+        if (ps_eat(p, TokKind.Colon)) { parse_expr(p) }
+        ps_eat(p, TokKind.Comma)
+        ps_skip_nl(p)
+    }
+    ps_eat(p, TokKind.RBrace)
+    println "}"
+}
+
+fn parse_postfix(*Parser p) {
+    parse_primary(p)
+    while (true) {
+        if (is_kind_p(p, TokKind.Dot) || is_kind_p(p, TokKind.Arrow)) {
+            ps_adv(p)
+            if (is_kind_p(p, TokKind.Ident)) {
+                print "field: "
+                print_text_p(p)
+                println ""
+                ps_adv(p)
+            } else {
+                break
+            }
+        } else if (is_kind_p(p, TokKind.LParen)) {
+            ps_adv(p)
+            if (!is_kind_p(p, TokKind.RParen)) {
+                parse_expr(p)
+                while (ps_eat(p, TokKind.Comma)) { parse_expr(p) }
+            }
+            ps_eat(p, TokKind.RParen)
+            println "call"
+        } else if (is_kind_p(p, TokKind.LBracket)) {
+            ps_adv(p)
+            parse_expr(p)
+            ps_eat(p, TokKind.RBracket)
+            println "index"
+        } else {
+            break
+        }
+    }
+}
+
+fn parse_primary(*Parser p) {
+    if (is_kind_p(p, TokKind.Int) || is_kind_p(p, TokKind.StrLit) || is_kind_p(p, TokKind.Ident)) {
+        print "expr: "
+        print_text_p(p)
+        println ""
+        ps_adv(p)
+        return
+    }
+    if (ps_eat(p, TokKind.LParen)) {
+        parse_expr(p)
+        ps_eat(p, TokKind.RParen)
+        return
+    }
+    if (is_kind_p(p, TokKind.LBrace)) {
+        // likely struct literal in expression position; let caller handle
+        return
+    }
+    diag(p, "expected expression")
+    ps_adv(p)
+}
+
+fn parse_expr(*Parser p) {
+    parse_unary(p)
+    // handle cast: expr as Type
+    if (ps_is_ident(p, "as")) {
+        ps_adv(p)
+        if (is_kind_p(p, TokKind.Star)) { ps_adv(p) }
+        if (is_kind_p(p, TokKind.Ident)) { print "cast: "; print_text_p(p); println ""; ps_adv(p) }
+        return
+    }
+    while (is_kind_p(p, TokKind.Plus) || is_kind_p(p, TokKind.Minus) || is_kind_p(p, TokKind.Star) || is_kind_p(p, TokKind.Slash) || is_kind_p(p, TokKind.EqEq) || is_kind_p(p, TokKind.BangEq) || is_kind_p(p, TokKind.Lt) || is_kind_p(p, TokKind.LtEq) || is_kind_p(p, TokKind.Gt) || is_kind_p(p, TokKind.GtEq) || is_kind_p(p, TokKind.AmpAmp) || is_kind_p(p, TokKind.PipePipe)) {
+        ps_adv(p)
+        parse_unary(p)
+        if (ps_is_ident(p, "as")) {
+            ps_adv(p)
+            if (is_kind_p(p, TokKind.Star)) { ps_adv(p) }
+            if (is_kind_p(p, TokKind.Ident)) { print "cast: "; print_text_p(p); println ""; ps_adv(p) }
+        }
+    }
+}
+
+fn parse_rhs(*Parser p) {
+    parse_expr(p)
+    if (is_kind_p(p, TokKind.LBrace)) { parse_struct_lit(p) }
+}
+
+fn parse_block(*Parser p) {
+    if (!ps_eat(p, TokKind.LBrace)) {
+        diag(p, "expected '{{'")
+        return
+    }
+    println "block {{"
+    ps_skip_nl(p)
+    while (!is_kind_p(p, TokKind.RBrace) && !is_kind_p(p, TokKind.Eof)) {
+        parse_stmt(p)
+        ps_skip_nl(p)
+    }
+    ps_eat(p, TokKind.RBrace)
+    println "}}"
+}
+
+fn parse_stmt(*Parser p) {
+    ps_skip_nl(p)
+    if (ps_is_ident(p, "return")) {
+        println "return"
+        ps_adv(p)
+        if (!is_kind_p(p, TokKind.Newline) && !is_kind_p(p, TokKind.RBrace)) {
+            parse_expr(p)
+        }
+        return
+    }
+    if (ps_is_ident(p, "if")) {
+        println "if"
+        ps_adv(p)
+        if (ps_eat(p, TokKind.LParen)) { parse_expr(p); ps_eat(p, TokKind.RParen) } else { parse_expr(p) }
+        parse_block(p)
+        ps_skip_nl(p)
+        if (ps_is_ident(p, "else")) {
+            println "else"
+            ps_adv(p)
+            if (ps_is_ident(p, "if")) { parse_stmt(p) } else { parse_block(p) }
+        }
+        return
+    }
+    if (ps_is_ident(p, "while")) {
+        println "while"
+        ps_adv(p)
+        if (ps_eat(p, TokKind.LParen)) { parse_expr(p); ps_eat(p, TokKind.RParen) } else { parse_expr(p) }
+        parse_block(p)
+        return
+    }
+    if (ps_is_ident(p, "println") || ps_is_ident(p, "print")) {
+        print "print: "
+        print_text_p(p)
+        println ""
+        ps_adv(p)
+        if (!is_kind_p(p, TokKind.Newline) && !is_kind_p(p, TokKind.RBrace)) {
+            parse_expr(p)
+            while (ps_eat(p, TokKind.Comma)) { parse_expr(p) }
+        }
+        return
+    }
+    if (ps_is_ident(p, "match")) {
+        println "match"
+        ps_adv(p)
+        if (ps_eat(p, TokKind.LParen)) { parse_expr(p); ps_eat(p, TokKind.RParen) } else { parse_expr(p) }
+        if (ps_eat(p, TokKind.LBrace)) {
+            ps_skip_nl(p)
+            while (!is_kind_p(p, TokKind.RBrace) && !is_kind_p(p, TokKind.Eof)) {
+                print "arm: "
+                print_text_p(p)
+                println ""
+                while (!is_kind_p(p, TokKind.Colon) && !is_kind_p(p, TokKind.LBrace) && !is_kind_p(p, TokKind.Newline) && !is_kind_p(p, TokKind.Eof)) { ps_adv(p) }
+                ps_eat(p, TokKind.Colon)
+                if (is_kind_p(p, TokKind.LBrace)) { parse_block(p) } else { parse_stmt(p) }
+                ps_skip_nl(p)
+            }
+            ps_eat(p, TokKind.RBrace)
+        }
+        return
+    }
+
+    if (is_kind_p(p, TokKind.Star)) {
+        // pointer type decl: *u8 name = ...
+        ps_adv(p)
+        if (is_kind_p(p, TokKind.Ident)) { print "stmt type ptr: "; print_text_p(p); println ""; ps_adv(p) }
+        if (is_kind_p(p, TokKind.Ident)) { print "name: "; print_text_p(p); println ""; ps_adv(p) }
+        if (ps_eat(p, TokKind.Eq)) { parse_expr(p) }
+        return
+    }
+    if (is_kind_p(p, TokKind.Ident)) {
+        print "stmt: "
+        print_text_p(p)
+        println ""
+        ps_adv(p)
+        if (is_kind_p(p, TokKind.Star)) { ps_adv(p) }
+        if (is_kind_p(p, TokKind.Ident)) {
+            print "name: "
+            print_text_p(p)
+            println ""
+            ps_adv(p)
+            if (ps_eat(p, TokKind.Eq)) { parse_rhs(p) }
+            return
+        }
+        if (ps_eat(p, TokKind.Eq)) { parse_rhs(p); return }
+        if (is_kind_p(p, TokKind.LParen)) {
+            ps_adv(p)
+            if (!is_kind_p(p, TokKind.RParen)) { parse_expr(p); while (ps_eat(p, TokKind.Comma)) { parse_expr(p) } }
+            ps_eat(p, TokKind.RParen)
+            println "call"
+            return
+        }
+        if (is_kind_p(p, TokKind.Dot) || is_kind_p(p, TokKind.Arrow)) {
+            while (is_kind_p(p, TokKind.Dot) || is_kind_p(p, TokKind.Arrow)) {
+                ps_adv(p)
+                if (is_kind_p(p, TokKind.Ident)) { print "field: "; print_text_p(p); println ""; ps_adv(p) } else { break }
+            }
+            if (ps_eat(p, TokKind.Eq)) { parse_expr(p); return }
+            if (is_kind_p(p, TokKind.LParen)) {
+                ps_adv(p)
+                if (!is_kind_p(p, TokKind.RParen)) { parse_expr(p); while (ps_eat(p, TokKind.Comma)) { parse_expr(p) } }
+                ps_eat(p, TokKind.RParen)
+                println "call"
+            }
+            return
+        }
+        if (is_kind_p(p, TokKind.LBracket)) {
+            ps_adv(p); parse_expr(p); ps_eat(p, TokKind.RBracket)
+            if (ps_eat(p, TokKind.Eq)) { parse_expr(p) }
+            return
+        }
+        return
+    }
+    parse_expr(p)
+}
+
+fn parse_params(*Parser p) {
+    if (!ps_eat(p, TokKind.LParen)) { diag(p, "expected '('"); return }
+    if (!is_kind_p(p, TokKind.RParen)) {
+        while (true) {
+            // type (maybe pointer)
+            if (is_kind_p(p, TokKind.Star)) {
+                ps_adv(p)
+                if (is_kind_p(p, TokKind.Ident)) { print "param type: *"; print_text_p(p); println ""; ps_adv(p) }
+            } else if (is_kind_p(p, TokKind.Ident)) {
+                print "param type: "; print_text_p(p); println ""; ps_adv(p)
+            }
+            // name
+            if (is_kind_p(p, TokKind.Ident)) {
+                print "param name: "; print_text_p(p); println ""; ps_adv(p)
+            }
+            if (!ps_eat(p, TokKind.Comma)) { break }
+        }
+    }
+    ps_eat(p, TokKind.RParen)
+}
+
+fn parse_top(*Parser p) {
+    ps_skip_nl(p)
+    if (ps_eat(p, TokKind.Hash)) {
+        if (ps_is_ident(p, "using")) {
+            ps_adv(p)
+            print "using "
+            if (is_kind_p(p, TokKind.Lt)) {
+                ps_adv(p)
+                if (is_kind_p(p, TokKind.Ident)) { print_text_p(p); ps_adv(p) }
+                ps_eat(p, TokKind.Gt)
+            } else if (is_kind_p(p, TokKind.StrLit)) {
+                print_text_p(p)
+                ps_adv(p)
+            }
+            if (ps_is_ident(p, "as")) { ps_adv(p); if (is_kind_p(p, TokKind.Ident)) { print " as "; print_text_p(p); ps_adv(p) } }
+            println ""
+            return
+        }
+        diag(p, "unknown directive")
+        return
+    }
+    if (ps_is_ident(p, "fn")) {
+        ps_adv(p)
+        print "fn "
+        if (is_kind_p(p, TokKind.Ident)) { print_text_p(p); println ""; ps_adv(p) }
+        parse_params(p)
+        if (is_kind_p(p, TokKind.Arrow)) {
+            ps_adv(p)
+            if (is_kind_p(p, TokKind.Star)) { ps_adv(p); if (is_kind_p(p, TokKind.Ident)) { print "ret: *"; print_text_p(p); println ""; ps_adv(p) } }
+            else if (is_kind_p(p, TokKind.Ident)) { print "ret: "; print_text_p(p); println ""; ps_adv(p) }
+        }
+        parse_block(p)
+        return
+    }
+    if (ps_is_ident(p, "struct")) {
+        ps_adv(p)
+        print "struct "
+        if (is_kind_p(p, TokKind.Ident)) { print_text_p(p); println ""; ps_adv(p) }
+        if (ps_eat(p, TokKind.LBrace)) {
+            ps_skip_nl(p)
+            while (!is_kind_p(p, TokKind.RBrace) && !is_kind_p(p, TokKind.Eof)) {
+                if (is_kind_p(p, TokKind.Star)) { ps_adv(p) }
+                if (is_kind_p(p, TokKind.Ident)) { print "field type: "; print_text_p(p); println ""; ps_adv(p) }
+                if (is_kind_p(p, TokKind.Star)) { ps_adv(p) }
+                if (is_kind_p(p, TokKind.Ident)) { print "field name: "; print_text_p(p); println ""; ps_adv(p) }
+                if (!is_kind_p(p, TokKind.RBrace) && !is_kind_p(p, TokKind.Newline) && !is_kind_p(p, TokKind.Eof) && !is_kind_p(p, TokKind.Ident) && !is_kind_p(p, TokKind.Star)) { ps_adv(p) }
+                ps_skip_nl(p)
+            }
+            ps_eat(p, TokKind.RBrace)
+        }
+        return
+    }
+    if (ps_is_ident(p, "enum")) {
+        ps_adv(p)
+        print "enum "
+        if (is_kind_p(p, TokKind.Ident)) { print_text_p(p); println ""; ps_adv(p) }
+        if (ps_eat(p, TokKind.LBrace)) {
+            ps_skip_nl(p)
+            while (!is_kind_p(p, TokKind.RBrace) && !is_kind_p(p, TokKind.Eof)) {
+                if (is_kind_p(p, TokKind.Ident)) { print "variant: "; print_text_p(p); println ""; ps_adv(p) }
+                if (ps_eat(p, TokKind.LParen)) { if (is_kind_p(p, TokKind.Ident) || is_kind_p(p, TokKind.Star)) { print "payload: "; print_text_p(p); println ""; ps_adv(p) }; ps_eat(p, TokKind.RParen) }
+                ps_eat(p, TokKind.Comma)
+                ps_skip_nl(p)
+            }
+            ps_eat(p, TokKind.RBrace)
+        }
+        return
+    }
+    if (ps_is_ident(p, "extern")) {
+        println "extern"
+        ps_adv(p)
+        if (is_kind_p(p, TokKind.StrLit)) { ps_adv(p) }
+        if (ps_eat(p, TokKind.LBrace)) {
+            ps_skip_nl(p)
+            while (!is_kind_p(p, TokKind.RBrace) && !is_kind_p(p, TokKind.Eof)) {
+                if (ps_is_ident(p, "fn")) {
+                    ps_adv(p)
+                    print "extern fn "
+                    if (is_kind_p(p, TokKind.Ident)) { print_text_p(p); println ""; ps_adv(p) }
+                    parse_params(p)
+                    if (is_kind_p(p, TokKind.Arrow)) { ps_adv(p); if (is_kind_p(p, TokKind.Ident)) { ps_adv(p) } }
+                } else {
+                    ps_adv(p)
+                }
+                ps_skip_nl(p)
+            }
+            ps_eat(p, TokKind.RBrace)
+        }
+        return
+    }
+    print "unexpected: "
+    print_text_p(p)
+    print " kind="
+    println kind_name(p->cur_kind)
+    ps_adv(p)
+}
+
+fn run_compiler() -> i32 {
+    *u8 path = env.get("QORX_SELFHOST_INPUT")
+    if (path == 0 as *u8) { path = "selfhost/src/main.qrx" }
+    *u8 f = fopen(path, "rb")
+    if (f == 0 as *u8) { print "error: cannot read file: "; println path; return 1 }
+    fseek(f, 0, 2)
+    i64 size = ftell(f)
+    fseek(f, 0, 0)
+    *u8 src = alloc(size + 1)
+    fread(src, 1, size, f)
+    *u8 endp = (src as i64 + size) as *u8
+    *endp = 0
+    fclose(f)
+
+    Parser p = Parser { src: src, n: 0, i: 0, lx_line: 1, lx_col: 1, cur_kind: TokKind.Eof, cur_text: src, cur_len: 0, cur_line: 1, cur_col: 1, had_error: false }
+    ps_init(&p, src)
+    println "== AST dump =="
+    ps_skip_nl(&p)
+    while (!is_kind_tok_val(p.cur_kind, TokKind.Eof)) {
+        parse_top(&p)
+        ps_skip_nl(&p)
+    }
+    if (p.had_error) { println "== PARSE FAILED =="; return 1 }
+    println "== OK =="
+    return 0
+}
+
+fn main() -> i32 {
+    return run_compiler()
+}
