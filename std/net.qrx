@@ -1,0 +1,63 @@
+extern "C" {
+    fn socket(i32 domain, i32 typ, i32 protocol) -> i32
+    fn bind(i32 fd, *u8 addr, u32 len) -> i32
+    fn recvfrom(i32 fd, *u8 buf, u64 len, i32 flags, *u8 src, *u32 srclen) -> i64
+    fn sendto(i32 fd, *u8 buf, u64 len, i32 flags, *u8 dst, u32 dstlen) -> i64
+    fn close(i32 fd) -> i32
+    fn htons(u16 hostshort) -> u16
+    fn inet_addr(*u8 cp) -> u32
+    fn memset(*u8 s, i32 c, u64 n) -> *u8
+}
+
+fn udp_socket() -> !i32 {
+    i32 fd = socket(2, 2, 0)
+    if (fd < 0) {
+        fail 1
+    }
+    return fd
+}
+
+fn udp_bind(u16 port) -> !i32 {
+    i32 fd = socket(2, 2, 0)
+    if (fd < 0) {
+        fail 1
+    }
+
+    [16]u8 addr
+    memset(&addr[0], 0, 16)
+    addr[0] = 2
+    u16 p = htons(port)
+    // store port (big endian) at offset 2
+    *u8 pp = (&addr[0] as i64 + 2) as *u8
+    *pp = ((p as i32 / 256) as u8)
+    *u8 pp2 = (&addr[0] as i64 + 3) as *u8
+    *pp2 = ((p as i32 % 256) as u8)
+    // addr[4..8] = 0.0.0.0 already zeroed
+
+    i32 rc = bind(fd, &addr[0], 16)
+    if (rc < 0) {
+        close(fd)
+        fail 1
+    }
+    return fd
+}
+
+fn udp_recv(i32 fd, *u8 buf, i64 len) -> !i64 {
+    i64 n = recvfrom(fd, buf, len as u64, 0, 0 as *u8, 0 as *u32)
+    if (n < 0) {
+        fail 1
+    }
+    return n
+}
+
+fn udp_send(i32 fd, *u8 buf, i64 len, *u8 dst_addr, u32 dst_len) -> !i64 {
+    i64 n = sendto(fd, buf, len as u64, 0, dst_addr, dst_len)
+    if (n < 0) {
+        fail 1
+    }
+    return n
+}
+
+fn udp_close(i32 fd) {
+    close(fd)
+}

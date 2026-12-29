@@ -1,0 +1,21 @@
+extern "C" {
+    fn pthread_create(*i64 thread, *u8 attr, *u8 start_routine, *u8 arg) -> i32
+    fn pthread_join(i64 thread, *u8 retval) -> i32
+}
+
+fn worker(*u8 arg) -> *u8 {
+    println "hello from thread"
+    return 0 as *u8
+}
+
+fn main() -> i32 {
+    i64 tid = 0
+    i32 rc = pthread_create(&tid, 0 as *u8, worker, 0 as *u8)
+    if (rc != 0) {
+        println "pthread_create failed"
+        return 1
+    }
+    pthread_join(tid, 0 as *u8)
+    println "joined"
+    return 0
+}

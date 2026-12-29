@@ -270,7 +270,7 @@ mod tests {
         let mut blocks = Vec::new();
         let mut cur = None::<String>;
         for line in prd.lines() {
-            if line.trim() == "```kore" {
+            if line.trim() == "```qorx" {
                 cur = Some(String::new());
                 continue;
             }
@@ -285,7 +285,7 @@ mod tests {
                 b.push('\n');
             }
         }
-        assert!(!blocks.is_empty(), "no kore blocks found");
+        assert!(!blocks.is_empty(), "no qorx blocks found");
         for (i, b) in blocks.iter().enumerate() {
             let res = lex(b);
             assert!(res.is_ok(), "block {} failed to tokenize: {:?}\n---\n{}\n---", i + 1, res.err(), b);

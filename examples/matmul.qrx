@@ -1,0 +1,60 @@
+extern "C" {
+    fn malloc(i64 size) -> *u8
+    fn free(*u8 ptr)
+}
+
+fn idx(i32 row, i32 col, i32 n) -> i64 {
+    return ((row * n) + col) as i64
+}
+
+fn main() -> i32 {
+    i32 n = 48
+    i64 nn = (n * n) as i64
+    *i32 a = malloc(nn * 4) as *i32
+    *i32 b = malloc(nn * 4) as *i32
+    *i32 c = malloc(nn * 4) as *i32
+
+    i32 i = 0
+    while (i < n) {
+        i32 j = 0
+        while (j < n) {
+            i64 k = idx(i, j, n)
+            *i32 ap = ((a as i64) + (k * 4)) as *i32
+            *ap = (i + j)
+            *i32 bp = ((b as i64) + (k * 4)) as *i32
+            *bp = (i - j)
+            *i32 cp = ((c as i64) + (k * 4)) as *i32
+            *cp = 0
+            j = j + 1
+        }
+        i = i + 1
+    }
+
+    i = 0
+    while (i < n) {
+        i32 j = 0
+        while (j < n) {
+            i32 sum = 0
+            i32 k2 = 0
+            while (k2 < n) {
+                *i32 ap = ((a as i64) + (idx(i, k2, n) * 4)) as *i32
+                *i32 bp = ((b as i64) + (idx(k2, j, n) * 4)) as *i32
+                sum = sum + (*ap * *bp)
+                k2 = k2 + 1
+            }
+            *i32 cp = ((c as i64) + (idx(i, j, n) * 4)) as *i32
+            *cp = sum
+            j = j + 1
+        }
+        i = i + 1
+    }
+
+    *i32 c00 = ((c as i64) + (idx(0, 0, n) * 4)) as *i32
+    println "matmul ok"
+    println *c00
+
+    free(a as *u8)
+    free(b as *u8)
+    free(c as *u8)
+    return 0
+}

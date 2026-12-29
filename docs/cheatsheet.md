@@ -1,22 +1,50 @@
-# Kore Cheatsheet (current implemented subset)
+# Qorx Cheatsheet (current implemented subset)
 
-This cheatsheet documents the language features currently implemented by `korec`.
+This cheatsheet documents the language features currently implemented by `qorxc`.
 For the planned language direction, see [PRD.md](../PRD.md).
+
+## Table of Contents
+
+- [Run / Build](#run--build)
+- [Program Structure](#program-structure)
+- [Comments](#comments)
+- [Types](#types)
+- [Variables](#variables)
+- [Expressions](#expressions)
+- [Control Flow](#control-flow)
+- [Structs](#structs)
+- [Pointers](#pointers)
+- [Arrays and Slices (basic)](#arrays-and-slices-basic)
+- [Optionals (basic)](#optionals-basic)
+- [Print](#print)
+- [Return](#return)
+- [Diagnostics](#diagnostics)
+- [FFI (basic)](#ffi-basic)
+- [Defer](#defer)
+- [Error Handling (bootstrap)](#error-handling-bootstrap)
+- [IO (basic)](#io-basic)
+- [Modules (basic)](#modules-basic)
+- [Process (bootstrap)](#process-bootstrap)
+- [Freestanding / Kernel (M5 bootstrap)](#freestanding--kernel-m5-bootstrap)
+- [Inline Assembly and Atomics (M5 bootstrap)](#inline-assembly-and-atomics-m5-bootstrap)
+- [Not Yet Implemented / Partial](#not-yet-implemented--partial)
 
 ## Run / Build
 
 ```sh
-korec run examples/hello.kr        # compile and run
-korec examples/hello.kr            # compile only (outputs ./examples/hello and ./examples/hello.ll)
-korec examples/hello.kr -o hello   # set output name
-korec examples/hello.kr --emit-llvm # emit LLVM IR only
+qorxc run examples/hello.qrx         # compile and run
+qorxc examples/hello.qrx             # compile only (outputs ./examples/hello and ./examples/hello.ll)
+qorxc examples/hello.qrx -o hello    # set output name
+qorxc examples/hello.qrx -o hello -s # strip symbols
+qorxc examples/hello.qrx --emit-llvm # emit LLVM IR only
+qorxc --help                         # show help
 ```
 
 Requires: Rust (`cargo`) and `clang` 15+.
 
 ## Program Structure
 
-```kore
+```qorx
 fn add(i32 a, i32 b) -> i32 {
     return a + b
 }
@@ -33,7 +61,7 @@ fn main() -> i32 {
 
 ## Comments
 
-```kore
+```qorx
 // line comment
 ```
 
@@ -53,11 +81,11 @@ fn main() -> i32 {
 
 ## Variables
 
-```kore
+```qorx
 i32 count = 10
 i64 big = 9000000000
 bool active = true
-str name = "Kore"
+str name = "Qorx"
 
 count = count + 1
 count += 1
@@ -72,7 +100,7 @@ Notes:
 
 ### Arithmetic (`integer`)
 
-```kore
+```qorx
 a + b
 a - b
 a * b
@@ -85,7 +113,7 @@ Integer types cannot be mixed in one expression.
 
 ### Comparisons (result: `bool`)
 
-```kore
+```qorx
 a == b
 a != b
 a < b
@@ -98,7 +126,7 @@ a >= b
 
 ### Boolean Logic
 
-```kore
+```qorx
 !ok
 a && b
 a || b
@@ -110,7 +138,7 @@ Precedence (high to low): unary (`-`, `!`, `&`, `*` deref), `* / %`, `+ -`, comp
 
 ## Control Flow
 
-```kore
+```qorx
 if (x > 0) {
     println "positive"
 } else if (x == 0) {
@@ -134,7 +162,7 @@ Conditions use parentheses: `if (...)`, `while (...)`, `for (...; ...; ...)`.
 
 ## Structs
 
-```kore
+```qorx
 struct Point {
     i32 x
     i32 y
@@ -146,7 +174,7 @@ println p.x
 
 ## Pointers
 
-```kore
+```qorx
 i32 value = 42
 *i32 ptr = &value
 println *ptr
@@ -155,14 +183,14 @@ println *ptr
 
 Pointer field access:
 
-```kore
+```qorx
 *Point pp = &p
 pp->x = 30
 ```
 
 ## Arrays and Slices (basic)
 
-```kore
+```qorx
 [4]i32 nums
 nums[0] = 7
 println nums[0]
@@ -175,7 +203,7 @@ Current slice support is simplified (not a full fat pointer).
 
 ## Optionals (basic)
 
-```kore
+```qorx
 ?i32 x = null
 if (x == null) {
     println "none"
@@ -192,7 +220,7 @@ Limitations: no full null narrowing inside `if (x != null)` blocks.
 
 ## Print
 
-```kore
+```qorx
 print "Hello"
 println "Hello"          // adds a newline
 println "a = ", a        // multiple arguments
@@ -205,7 +233,7 @@ println "{{escaped}}"    // prints {escaped}
 
 ## Return
 
-```kore
+```qorx
 return 0
 return a + b
 return
@@ -224,7 +252,132 @@ Common codes (current):
 | E101-E108 | Name/type/codegen checks (undeclared var, type mismatch, null-safety, out of range, etc.) |
 | W001 | Warning code reserved (semicolon warning currently relaxed) |
 
+## FFI (basic)
+
+```qorx
+extern "C" {
+    fn puts(*i8 s) -> i32
+}
+
+fn main() -> i32 {
+    puts("hello")
+    return 0
+}
+```
+
+## Defer
+
+```qorx
+fn main() -> i32 {
+    defer println "cleanup"
+    if (true) {
+        defer println "inner"
+        println "work"
+    }
+    return 0
+}
+```
+
+Deferred statements run when scope exits (including `return`), in reverse order (LIFO).
+
+## Error Handling (bootstrap)
+
+Minimal `!T` / `?T` handling with `else` and `fail`.
+
+```qorx
+fn maybe(bool ok) -> !i32 {
+    if (ok) {
+        return 7
+    }
+    fail 1
+}
+
+fn main() -> i32 {
+    i32 v = maybe(true) else {
+        println "failed"
+        return 1
+    }
+    println v
+    return 0
+}
+```
+
+Current limitation: bootstrap model (`!T` is handled like optional result). No error payload capture/binding yet.
+
+## IO (basic)
+
+```qorx
+#using <io>
+
+fn main() -> i32 {
+    io.stderr <- "error\n"
+    io.stdout <- "ok\n"
+    return 0
+}
+```
+
+## Modules (basic)
+
+```qorx
+#using <io>
+#using "./math.qrx"
+#using "./math.qrx" as m
+#from "./math.qrx" using { add2, add2 as plus }
+
+fn main() -> i32 {
+    println add2(1, 2)
+    println m.add2(1, 2)
+    println plus(1, 2)
+    return 0
+}
+```
+
+Current support: builtin directives (`<io>`), local file import/merge, alias namespace (`as`), selective import (`#from ... using { ... }`), and std module resolution (`<name>` -> `std/<name>.qrx`).
+
+## Process (bootstrap)
+
+```qorx
+#using <process> as process
+
+fn main() -> i32 {
+    i32 code = process.run("echo hello")
+
+    [256]u8 buf
+    i64 n = process.output("printf qorx", &buf[0], 256)
+    println n
+    return code
+}
+```
+
+Bootstrap API (`std/process.qrx`): `run(cmd)`, `spawn(cmd)`, `status(cmd)`, `output(cmd, buf, cap)`.
+
+## Freestanding / Kernel (M5 bootstrap)
+
+```sh
+qorxc examples/kernel/kernel.qrx --freestanding --target i386-unknown-none -o kernel.o
+clang -target i386-unknown-none -c examples/kernel/boot.S -o boot.o
+ld.lld -T examples/kernel/linker.ld -o kernel.elf boot.o kernel.o
+qemu-system-i386 -kernel kernel.elf
+```
+
+In freestanding mode, `print`/`println` and `io.* <- ...` are not available.
+
+## Inline Assembly and Atomics (M5 bootstrap)
+
+```qorx
+asm("hlt")
+
+i32 x = 0
+atomic_store(&x, 1)
+i32 v = atomic_load(&x)
+i32 old = atomic_add(&x, 2)
+bool ok = atomic_cas(&x, 3, 10)
+```
+
+Builtins: `asm("...")`, `cpu.halt()`, `atomic_load(ptr)`, `atomic_store(ptr, value)`, `atomic_add(ptr, value)`, `atomic_sub(ptr, value)`, `atomic_cas(ptr, expected, new)`.
+Current atomics use `seq_cst` ordering.
+
 ## Not Yet Implemented / Partial
 
-Modules/imports (`#using`/`#from`), FFI (`extern`), `defer`, full null narrowing, fat slices (ptr+len),
-full cast/volatile semantics, stdlib/runtime layers (`core/alloc/std`), generics, package manager.
+Namespaced module resolution/aliases, full error type system (`!T` with error values/payloads), fat slices (ptr+len),
+full cast/volatile semantics, richer atomics/memory-order API (`core/atomic` module), full stdlib/runtime layers (`core/alloc/std`), generics, package manager.

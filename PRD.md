@@ -1,10 +1,10 @@
-# PRD Bahasa Kore (v0.1)
+# PRD Bahasa Qorx (v0.1)
 
-Draf · 28 Desember 2026 · “Kore” masih nama sementara
+Draf · 28 Desember 2026 · “Qorx” masih nama sementara
 
 ## 1. Ringkasan
 
-Kore (`.kr`) adalah bahasa pemrograman *statically typed* yang dikompilasi ke kode native. Satu bahasa dipakai untuk aplikasi tingkat tinggi, komputasi berat, sampai kernel, tanpa GC dan tanpa runtime tersembunyi. Compiler-nya bernama `korec`.
+Qorx (`.qrx`) adalah bahasa pemrograman *statically typed* yang dikompilasi ke kode native. Satu bahasa dipakai untuk aplikasi tingkat tinggi, komputasi berat, sampai kernel, tanpa GC dan tanpa runtime tersembunyi. Compiler-nya bernama `qorxc`.
 
 ## 2. Tujuan dan batasan
 
@@ -34,11 +34,11 @@ Kore (`.kr`) adalah bahasa pemrograman *statically typed* yang dikompilasi ke ko
 
 ### 3.2 Modul dan atribut
 
-```kore
+```qorx
 #using <io>
 #using <net> as n
 #from <core/simd> using { Vec4, dot as vec_dot }
-#using "drivers/uart.kr" as uart
+#using "drivers/uart.qrx" as uart
 
 #[no_mangle]
 #[packed]
@@ -56,7 +56,7 @@ Nama modul default adalah segmen terakhir path: `<core/cpu>` dipanggil sebagai `
 | Float | `f32` `f64` |
 | Lainnya | `bool` `str` |
 
-```kore
+```qorx
 i32 count = 100
 const MAX_BUFFER = 4096
 [1024]u8 buffer          // array
@@ -65,7 +65,7 @@ const MAX_BUFFER = 4096
 
 ### 3.4 Pointer dan opsional
 
-```kore
+```qorx
 i32 value = 42
 *i32 ptr = &value
 *ptr = 100
@@ -86,7 +86,7 @@ volatile *u16 vga = 0xb8000 as *u16
 
 ### 3.5 Struct
 
-```kore
+```qorx
 struct ServerConfig {
     str host
     u16 port
@@ -101,7 +101,7 @@ u16 port = cfg.port      // akses langsung
 
 ### 3.6 Fungsi, defer, FFI
 
-```kore
+```qorx
 fn add(i64 a, i64 b) -> i64 {
     return a + b
 }
@@ -115,7 +115,7 @@ extern "C" {
 
 ### 3.7 Control flow
 
-```kore
+```qorx
 for (usize i = 0; i < 10; i += 1) {
     if (i % 2 == 0) {
         continue
@@ -128,7 +128,7 @@ Tersedia juga `if / else if / else`, `while`, dan `break`.
 
 ### 3.8 Output dan stream
 
-```kore
+```qorx
 print "Memulai... "
 println "Port: ", cfg.port
 io.stderr <- "Fatal\n"   // butuh #using <io>
@@ -139,7 +139,7 @@ uart_port <- 0x41
 
 Fungsi yang bisa gagal mengembalikan `!T`. Pemanggil wajib menanganinya dengan blok `else`, dan blok itu harus keluar dari scope (`return`, `break`, `continue`).
 
-```kore
+```qorx
 net.UdpSocket sock = net.UdpSocket.bind("0.0.0.0", 8080) else {
     return 1
 }
@@ -157,7 +157,7 @@ Yang masih harus diputuskan: cara mengambil detail error dan cara meneruskannya 
 
 ### 4.1 Server UDP
 
-```kore
+```qorx
 #using <io>
 #using <net>
 
@@ -181,7 +181,7 @@ fn main() -> i32 {
 
 ### 4.2 Kernel minimal (x86, mode teks VGA)
 
-```kore
+```qorx
 #using <core/cpu>
 
 #[packed]
@@ -214,13 +214,42 @@ Contoh ini masih butuh boot code dan linker script, misalnya Multiboot untuk dij
 
 `std` boleh memakai `alloc` dan `core`. `alloc` hanya boleh memakai `core`. Modul v0.1: `core/mem`, `core/cpu`, `core/volatile`, `io`.
 
+### 5.1 Usulan API `process` (belum final)
+
+Modul `process` (lapis `std`) untuk menjalankan perintah/proses OS. Dua mode utama:
+
+- `output()` / `run()` — **capture**: stdout/stderr ditangkap ke buffer, tidak langsung tampil ke terminal.
+- `spawn()` — **inherit stdio**: stdin/stdout/stderr dipakai langsung oleh proses anak (tampil ke terminal).
+
+```qorx
+#using <io>
+#using <process>
+
+fn main() -> i32 {
+    // capture
+    process.Output out = process.command("ls").arg("-la").output() else {
+        io.stderr <- "gagal menjalankan command\n"
+        return 1
+    }
+    print out.stdout
+
+    // inherit stdio (langsung ke terminal)
+    i32 code = process.spawn("make", ["build"]) else {
+        return 1
+    }
+    return code
+}
+```
+
+Catatan: detail final (nama tipe/fungsi, model error `!T`, ownership buffer output, blocking/async, argv vs shell string) masih perlu diputuskan.
+
 ## 6. Pesan error
 
 ### 6.1 Format
 
 ```text
 error[E004]: expected '(' after 'while' keyword
-  --> src/server.kr:14:11
+  --> src/server.qrx:14:11
    |
 14 |     while true {
    |           ^^^^ expected '(' before condition
@@ -273,7 +302,7 @@ Warna mati jika `stderr` bukan terminal atau `NO_COLOR` diisi nilai apa pun yang
 
 ## 7. Arsitektur compiler
 
-`main.kr → Lexer → Parser → Type checker → Kore IR → LLVM IR (.ll) → clang → binary`
+`main.qrx → Lexer → Parser → Type checker → Qorx IR → LLVM IR (.ll) → clang → binary`
 
 - Ditulis dengan Rust.
 - LLVM dipakai lewat file teks `.ll`, tanpa link ke library LLVM.
@@ -284,9 +313,9 @@ Warna mati jika `stderr` bukan terminal atau `NO_COLOR` diisi nilai apa pun yang
 **CLI yang direncanakan**
 
 ```bash
-korec main.kr -o app
-korec boot.kr --freestanding -o kernel.o
-korec main.kr --emit-llvm
+qorxc main.qrx -o app
+qorxc boot.qrx --freestanding -o kernel.o
+qorxc main.qrx --emit-llvm
 ```
 
 ## 8. Platform dan distribusi

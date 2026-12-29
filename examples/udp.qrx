@@ -1,0 +1,57 @@
+extern "C" {
+    fn socket(i32 domain, i32 typ, i32 protocol) -> i32
+    fn bind(i32 fd, *u8 addr, u32 len) -> i32
+    fn sendto(i32 fd, *u8 buf, u64 len, i32 flags, *u8 dst, u32 dstlen) -> i64
+    fn recvfrom(i32 fd, *u8 buf, u64 len, i32 flags, *u8 src, *u32 srclen) -> i64
+    fn close(i32 fd) -> i32
+    fn htons(u16 hostshort) -> u16
+    fn memset(*u8 s, i32 c, u64 n) -> *u8
+}
+
+fn fill_addr(*u8 addr, u16 port) {
+    memset(addr, 0, 16)
+    *u8 family = addr
+    *family = 2
+    u16 p = htons(port)
+    *u8 p0 = ((addr as i64) + 2) as *u8
+    *p0 = ((p as i32 / 256) as u8)
+    *u8 p1 = ((addr as i64) + 3) as *u8
+    *p1 = ((p as i32 % 256) as u8)
+    *u8 a0 = ((addr as i64) + 4) as *u8
+    *a0 = 127
+    *u8 a3 = ((addr as i64) + 7) as *u8
+    *a3 = 1
+}
+
+fn main() -> i32 {
+    i32 fd = socket(2, 2, 0)
+    [16]u8 addr
+    fill_addr(&addr[0], 19090)
+    i32 rc = bind(fd, &addr[0], 16)
+    if (rc < 0) {
+        println "bind failed"
+        close(fd)
+        return 1
+    }
+
+    i32 sfd = socket(2, 2, 0)
+    [4]u8 msg
+    msg[0] = 112
+    msg[1] = 105
+    msg[2] = 110
+    msg[3] = 103
+    [16]u8 dst
+    fill_addr(&dst[0], 19090)
+    sendto(sfd, &msg[0], 4, 0, &dst[0], 16)
+
+    [64]u8 buf
+    memset(&buf[0], 0, 64)
+    i64 n = recvfrom(fd, &buf[0], 64, 0, 0 as *u8, 0 as *u32)
+    println "recv bytes:"
+    println n
+    println "udp ok"
+
+    close(sfd)
+    close(fd)
+    return 0
+}

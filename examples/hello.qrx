@@ -1,6 +1,6 @@
-// Early-stage Kore example
+// Early-stage Qorx example
 fn main() -> i32 {
-    str name = "Kore"
+    str name = "Qorx"
     i32 version = 1
     i64 big = 9000000000
     bool active = true

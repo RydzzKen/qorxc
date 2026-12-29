@@ -1,0 +1,13 @@
+extern "C" {
+    fn malloc(i64 size) -> *u8
+    fn free(*u8 ptr)
+    fn realloc(*u8 ptr, i64 size) -> *u8
+}
+
+fn alloc(i64 size) -> *u8 {
+    return malloc(size)
+}
+
+fn dealloc(*u8 ptr) {
+    free(ptr)
+}

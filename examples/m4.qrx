@@ -1,0 +1,12 @@
+#using <io>
+
+extern "C" {
+    fn puts(*i8 s) -> i32
+}
+
+fn main() -> i32 {
+    defer println "done"
+    puts("hello from C ffi")
+    io.stderr <- "stderr line\n"
+    return 0
+}

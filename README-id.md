@@ -1,29 +1,94 @@
-# Kore (nama sementara)
+<div align="center">
 
-Bahasa pemrograman systems yang masih tahap awal. `korec` menghasilkan LLVM IR, lalu memakai `clang` untuk membuat binary native.
+# Qorx
 
-[English](README.md)
+<p>Bahasa pemrograman sistem kecil yang dikompilasi. <code>qorxc</code> menghasilkan LLVM IR dan memakai <code>clang</code> untuk membangun binary native.</p>
+<p>Satu bahasa untuk aplikasi tingkat tinggi, komputasi berat, sampai kernel — tanpa GC dan tanpa runtime tersembunyi.</p>
+
+<p>
+  <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/status-early--stage-orange.svg" alt="Status: early stage">
+  <img src="https://img.shields.io/badge/built_with-Rust-b7410e.svg" alt="Built with Rust">
+  <img src="https://img.shields.io/badge/clang-15%2B-555555.svg" alt="Clang 15+">
+</p>
+
+<p>
+  <a href="#mulai-cepat">Mulai cepat</a> •
+  <a href="#penggunaan">Penggunaan</a> •
+  <a href="#yang-sudah-didukung">Fitur</a> •
+  <a href="#roadmap">Roadmap</a> •
+  <a href="README.md">English</a>
+</p>
+
+</div>
 
 ## Kebutuhan
 
 Rust (cargo) dan clang 15 atau lebih baru.
 
-## Cara pakai
+## Mulai cepat
 
-    cargo install --path .
-    korec run examples/hello.kr
-    korec examples/hello.kr -o hello
+```sh
+cargo install --path .
+qorxc run examples/hello.qrx
+```
+
+## Penggunaan
+
+```sh
+qorxc run examples/hello.qrx           # kompilasi lalu jalankan
+qorxc examples/hello.qrx               # kompilasi saja (output ./examples/hello dan ./examples/hello.ll)
+qorxc examples/hello.qrx -o hello      # set nama output
+qorxc examples/hello.qrx -o hello -s   # strip simbol
+qorxc --help
+```
+
+## Contoh
+
+```qorx
+fn main() -> i32 {
+    println "Halo, Qorx!"
+    return 0
+}
+```
 
 ## Yang sudah didukung
 
-- `fn main() -> i32` dan fungsi buatan pengguna (parameter/return)
-- Variabel `i32`, `i64`, `bool`, `str` (dan nama tipe integer dasar) serta assignment
-- Operasi aritmatika, perbandingan, logika boolean, dan pengelompokan (`+ - * / %`, `== != < <= > >=`, `&& || !`, unary `-`/`!`, tanda kurung)
+- Fungsi, parameter, nilai balik
+- Tipe: `i32`, `i64`, `bool`, `str`, tipe integer dasar
+- Aritmatika, perbandingan, logika boolean
 - Control flow: `if`/`else if`/`else`, `while`, `for`, `break`, `continue`
-- Pointer: `*T`, `&value`, dereference, assignment lewat pointer
-- Struct: definisi, literal, akses field (`.`), akses field via pointer (`->`)
+- Pointer: `*T`, `&value`, dereference, assignment pointer
+- Struct: definisi, literal, akses field (`.`), akses field lewat pointer (`->`)
 - Array/slice (dasar): `[N]T`, `[]T`, indexing, `buffer[:]`
 - Optional (dasar): `?T`, `null`, `== null`/`!= null`, `??`
-- `print`, `println`, dan interpolasi `{nama}` di dalamnya
+- FFI (dasar): `extern "C" { ... }`
+- `defer` (saat scope keluar, LIFO; juga saat `return`)
+- Modul dasar: `#using <io>`, import file lokal `#using "./file.qrx"`, dan tulis `io.stderr`/`io.stdout` via `<-`
+- Bootstrap error handling: `value else { ... }` pada binding optional (`!T` diparse sebagai alias bootstrap)
+- Bootstrap freestanding: `--freestanding --target ...` (tanpa runtime OS), `volatile`, inline `asm("...")`, `cpu.halt()`
+- Bootstrap atomics: `atomic_load/store/add/sub/cas` (`seq_cst`)
+- Bootstrap std/runtime M6: UDP socket (`net` via extern C), thread pthread, `core/simd` (`Vec4`/`dot`), `alloc` (malloc/free)
+- Bootstrap modul process (`std/process.qrx`): `run`/`spawn`/`status`/`output`
+- `print`, `println`, dan interpolasi `{name}`
 
-Belum ada: modul/import, FFI, `defer`, null narrowing penuh, fat slice, semantik cast/volatile penuh, layer stdlib/runtime.
+## Roadmap
+
+- [x] M0-M3: bootstrap compiler, inti bahasa, pointer/struct/array/optional
+- [x] M4 (bootstrap): FFI, defer, `io` dasar/pemanggilan C (kriteria terpenuhi)
+- [x] M4 (inti): loading modul file lokal dasar (`#using "./file.qrx"`)
+- [x] M4 (lanjutan): namespace/alias module (`as`, `#from ... using { ... }`) dan bootstrap `fail` untuk `!T`
+- [ ] M4 penuh final: model error `!T` penuh (payload/binding/propagasi) sesuai spesifikasi final
+- [x] M5 (bootstrap): `--freestanding`, volatile, atomics, asm; kernel ELF bisa dibangun (siap QEMU)
+- [x] M6 (bootstrap): `net` (UDP via extern C), `thread` (pthread), SIMD (`core/simd` Vec4/dot), `alloc` (malloc/free)
+- [ ] M7: generics, package manager, Windows, self-hosting
+
+## Belum ada
+
+Model error `!T` penuh (payload/binding/propagasi), semantik modul lebih lengkap, fat slice, semantik cast/volatile penuh, API atomics/memory-order lebih lengkap, layer stdlib/runtime penuh.
+
+Lihat [PRD.md](PRD.md) untuk arah desain dan [CHANGELOG.md](CHANGELOG.md) untuk perubahan.
+
+## Lisensi
+
+[MIT](LICENSE)

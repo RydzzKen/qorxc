@@ -1,0 +1,58 @@
+extern "C" {
+    fn system(*u8 command) -> i32
+    fn popen(*u8 command, *u8 mode) -> *u8
+    fn pclose(*u8 stream) -> i32
+    fn fread(*u8 ptr, u64 size, u64 nmemb, *u8 stream) -> u64
+    fn memset(*u8 s, i32 c, u64 n) -> *u8
+}
+
+// Run a shell command with inherited stdio.
+// Returns the command exit status.
+fn run(*u8 command) -> i32 {
+    return system(command)
+}
+
+// Alias for run (inherit stdio).
+fn spawn(*u8 command) -> i32 {
+    return system(command)
+}
+
+// Run a shell command and capture stdout into `buf` (up to `cap - 1` bytes).
+// Returns number of bytes read, or -1 on error.
+fn output(*u8 command, *u8 buf, i64 cap) -> i64 {
+    if (cap <= 0) {
+        return 0 - 1
+    }
+    memset(buf, 0, cap as u64)
+
+    *u8 mode = "r"
+    *u8 stream = popen(command, mode)
+    if (stream == 0 as *u8) {
+        return 0 - 1
+    }
+
+    i64 total = 0
+    i64 space = cap - 1
+    while (space > 0) {
+        u64 n = fread((buf as i64 + total) as *u8, 1, space as u64, stream)
+        total = total + (n as i64)
+        space = cap - 1 - total
+        if (n == 0) {
+            space = 0
+        }
+    }
+
+    *u8 end = (buf as i64 + total) as *u8
+    *end = 0
+
+    i32 st = pclose(stream)
+    if (st < 0) {
+        return 0 - 1
+    }
+    return total
+}
+
+// Get exit code from a shell command (alias for run).
+fn status(*u8 command) -> i32 {
+    return system(command)
+}

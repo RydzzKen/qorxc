@@ -1,4 +1,4 @@
 /target/
 /.codegraph/
 /examples/*
-!/examples/*.kr
+!/examples/*.qrx
