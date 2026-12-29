@@ -1,7 +1,8 @@
 # Qorx Cheatsheet (current implemented subset)
 
 This cheatsheet documents the language features currently implemented by `qorxc`.
-For the planned language direction, see [PRD.md](../PRD.md).
+For milestones and planned features (including memory safety/ownership), see [ROADMAP.md](ROADMAP.md).
+For the original design direction, see [PRD.md](../PRD.md).
 
 ## Table of Contents
 
@@ -21,7 +22,7 @@ For the planned language direction, see [PRD.md](../PRD.md).
 - [Diagnostics](#diagnostics)
 - [FFI (basic)](#ffi-basic)
 - [Defer](#defer)
-- [Error Handling (bootstrap)](#error-handling-bootstrap)
+- [Error Handling (!T)](#error-handling-t)
 - [IO (basic)](#io-basic)
 - [Modules (basic)](#modules-basic)
 - [Process (bootstrap)](#process-bootstrap)
@@ -38,6 +39,10 @@ qorxc examples/hello.qrx -o hello    # set output name
 qorxc examples/hello.qrx -o hello -s # strip symbols
 qorxc examples/hello.qrx --emit-llvm # emit LLVM IR only
 qorxc --help                         # show help
+qorxc std list                       # list bundled std modules
+qorxc std install [--user|--prefix <dir>]  # install bundled std to disk
+qorxc std which process              # show where a module resolves from
+qorxc std paths                      # show searched std directories
 ```
 
 Requires: Rust (`cargo`) and `clang` 15+.
@@ -74,7 +79,9 @@ fn main() -> i32 {
 | `bool` | `true` / `false` |
 | `str` | string value |
 | `*T` | pointer |
-| `?T` | optional |
+| `?T` | optional (`null` value) |
+| `!T` | fallible return type (`T` on success, error on failure; `!void` allowed) |
+| `Error` | built-in error struct `{ i32 code, str message }` |
 | `[N]T` | fixed array |
 | `[]T` | slice (basic) |
 | `StructName` | user-defined struct type |
@@ -250,6 +257,7 @@ Common codes (current):
 | E001-E008 | Lexer/syntax errors (unknown char, unterminated string/char, bad escape, bad number, etc.) |
 | E010-E015 | Parse errors (expected token/name/value/newline, etc.) |
 | E101-E108 | Name/type/codegen checks (undeclared var, type mismatch, null-safety, out of range, etc.) |
+| E120-E123 | `!T` error handling (unhandled fallible call, handler must exit, `fail` misuse, optional error binding) |
 | W001 | Warning code reserved (semicolon warning currently relaxed) |
 
 ## FFI (basic)
@@ -280,29 +288,58 @@ fn main() -> i32 {
 
 Deferred statements run when scope exits (including `return`), in reverse order (LIFO).
 
-## Error Handling (bootstrap)
+## Error Handling (!T)
 
-Minimal `!T` / `?T` handling with `else` and `fail`.
+`!T` is a fallible return type; `?T` stays optional/null. `Error` is built in as `{ i32 code, str message }`.
 
 ```qorx
-fn maybe(bool ok) -> !i32 {
-    if (ok) {
-        return 7
+fn open(bool ok) -> !i32 {
+    defer println "cleanup"
+    if (!ok) {
+        fail Error { code: 7, message: "boom" }
     }
-    fail 1
+    return 42
+}
+
+fn wrap(bool ok) -> !i32 {
+    i32 v = open(ok) else err {
+        fail err
+    }
+    return v
+}
+
+fn check(bool ok) -> !void {
+    if (!ok) {
+        fail Error { code: 9, message: "bad check" }
+    }
 }
 
 fn main() -> i32 {
-    i32 v = maybe(true) else {
-        println "failed"
+    i32 v = wrap(true) else {
         return 1
     }
     println v
+
+    wrap(false) else err {
+        println "error: ", err.code, " ", err.message
+        return 0
+    }
+
+    check(true) else err {
+        return 1
+    }
     return 0
 }
 ```
 
-Current limitation: bootstrap model (`!T` is handled like optional result). No error payload capture/binding yet.
+Semantics and diagnostics:
+- `T v = call() else { ... }` handles failure/missing value; the handler must exit the scope with `return`, `break`, `continue`, or `fail`.
+- `else err { ... }` binds an `Error` value (only for `!T`; using it on `?T` is `E123`).
+- `fail Error { code: ..., message: "..." }` fails with a payload; `fail 1` is shorthand for code `1` with message `"error"`.
+- `fail err` explicitly propagates a caught error; `?`-style implicit propagation is not used.
+- `!void` functions are handled as statements: `check(ok) else err { ... }`.
+- Defers run on success, `return`, and `fail`.
+- Unhandled `!T` calls report `E120`; non-exiting handlers `E121`; invalid `fail` usage `E122`.
 
 ## IO (basic)
 
@@ -333,6 +370,8 @@ fn main() -> i32 {
 ```
 
 Current support: builtin directives (`<io>`), local file import/merge, alias namespace (`as`), selective import (`#from ... using { ... }`), and std module resolution (`<name>` -> `std/<name>.qrx`).
+
+The standard library is embedded in the `qorxc` binary (built from `std/`), so `#using <process>` works right after `cargo install`. `qorxc std install` can also write `std/` to disk (`--user`, `--prefix <dir>`, or default system dir with user fallback). Use `QORX_STD_PATH` to override filesystem std search. Missing modules report `E201` with searched paths + available bundled modules; missing `#from` imports report `E202` with available items.
 
 ## Process (bootstrap)
 
@@ -379,5 +418,6 @@ Current atomics use `seq_cst` ordering.
 
 ## Not Yet Implemented / Partial
 
-Namespaced module resolution/aliases, full error type system (`!T` with error values/payloads), fat slices (ptr+len),
-full cast/volatile semantics, richer atomics/memory-order API (`core/atomic` module), full stdlib/runtime layers (`core/alloc/std`), generics, package manager.
+Fat slices (ptr+len), full cast/volatile semantics, richer atomics/memory-order API (`core/atomic` module),
+full stdlib/runtime layers (`core/alloc/std`), package manager, generics,
+ownership/unsafe boundary and borrow checker (planned Phase 4 in [ROADMAP.md](ROADMAP.md)).

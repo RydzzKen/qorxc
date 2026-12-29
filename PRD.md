@@ -135,17 +135,38 @@ io.stderr <- "Fatal\n"   // butuh #using <io>
 uart_port <- 0x41
 ```
 
-### 3.9 Error handling (usulan, belum final)
+### 3.9 Error handling
 
-Fungsi yang bisa gagal mengembalikan `!T`. Pemanggil wajib menanganinya dengan blok `else`, dan blok itu harus keluar dari scope (`return`, `break`, `continue`).
+Fungsi yang bisa gagal mengembalikan `!T` (termasuk `!void`). Tipe error bawaan adalah `Error { i32 code, str message }`; `?T` tetap khusus untuk nilai opsional/null dan terpisah dari `!T`.
+
+Pemanggil wajib menangani hasil `!T` dengan blok `else`. Handler harus keluar dari scope (`return`, `break`, `continue`, atau `fail`). Detail error bisa diambil lewat binding `else err` (tipe `Error`), sedangkan `fail <Error|i32>` menghentikan fungsi dengan error (integer sebagai shorthand kode error). Propagasi eksplisit memakai `fail err`. Defer tetap dijalankan saat sukses maupun gagal.
 
 ```qorx
-net.UdpSocket sock = net.UdpSocket.bind("0.0.0.0", 8080) else {
-    return 1
+fn buka(*u8 path) -> !i32 {
+    if (path == null) {
+        fail Error { code: 1, message: "path kosong" }
+    }
+    return 3
+}
+
+fn buka_atau_gagal(*u8 path) -> !i32 {
+    i32 fd = buka(path) else err {
+        fail err
+    }
+    return fd
+}
+
+fn main() -> i32 {
+    i32 fd = buka_atau_gagal("x") else err {
+        println "gagal: ", err.message
+        return 1
+    }
+    println fd
+    return 0
 }
 ```
 
-Yang masih harus diputuskan: cara mengambil detail error dan cara meneruskannya ke pemanggil.
+Untuk `!void`, panggil sebagai statement: `cek(ok) else err { ... }`. Pemakaian yang salah ditolak dengan diagnostik informatif: `E120` (`!T` tidak ditangani), `E121` (handler tidak keluar scope), `E122` (`fail` di luar fungsi `!T`/payload tidak valid), dan `E123` (binding error pada `?T`).
 
 ### 3.10 Fitur kernel
 
@@ -241,7 +262,21 @@ fn main() -> i32 {
 }
 ```
 
-Catatan: detail final (nama tipe/fungsi, model error `!T`, ownership buffer output, blocking/async, argv vs shell string) masih perlu diputuskan.
+Catatan: detail final (nama tipe/fungsi, ownership buffer output, blocking/async, argv vs shell string) masih perlu diputuskan.
+
+### 5.2 Resolusi dan pemasangan modul std (draft)
+
+Untuk modul builtin/stdlib dengan bentuk `#using <name>`:
+
+- Compiler mencari modul di lokasi yang deterministik, misalnya:
+  - `./std/<name>.qrx` atau `./std/<name>/mod.qrx` (relatif direktori proyek/file sumber)
+  - `std/` relatif direktori kerja
+  - `std/` relatif lokasi binary `qorxc`
+  - path sistem seperti `/usr/share/qorx/std/` (atau lokasi install yang setara di OS lain)
+- `cargo install --path .` saat ini hanya memasang binary; pemasangan stdlib harus menjadi bagian dari proses install/paket distribusi (`qorxc` + `std/`).
+- Tooling install stdlib otomatis: stdlib di-embed ke binary `qorxc` (dibangun dari `std/`), sehingga `#using <...>` langsung jalan setelah `cargo install` tanpa menyalin manual.
+- Perintah `qorxc std list`, `qorxc std install` (`--user` / `--system` / `--prefix <dir>`), `qorxc std which <module>`, dan `qorxc std paths`; override path pencarian lewat `QORX_STD_PATH`.
+- Error modul harus informatif: `E201` untuk modul tidak ditemukan (menyebut path yang dicari, daftar modul bundled, dan solusi), `E202` untuk item `#from` yang tidak ada (menyebut item yang tersedia).
 
 ## 6. Pesan error
 
@@ -288,6 +323,10 @@ Warna mati jika `stderr` bukan terminal atau `NO_COLOR` diisi nilai apa pun yang
 | E104 | `null` diberikan ke tipe non-opsional |
 | E108 | Dereference pointer opsional tanpa pengecekan |
 | E110 | Memakai `.` pada pointer, seharusnya `->` |
+| E120 | Hasil `!T` tidak ditangani dengan `else` |
+| E121 | Handler `else` tidak keluar scope |
+| E122 | `fail` di luar fungsi `!T` atau payload tidak valid |
+| E123 | Binding error pada nilai opsional `?T` |
 | E302 | Simbol tidak ditemukan di modul |
 | E401 | Fitur OS (`println`, modul `std`) dipakai di freestanding |
 | W001 | `;` tidak diperlukan |
@@ -367,7 +406,8 @@ Fokus: stdlib, performa, dan tooling lanjutan.
 | Tahap | Isi | Kriteria selesai |
 | --- | --- | --- |
 | M6 | `net`, `thread`, SIMD, `alloc` | Server UDP dan benchmark matriks jalan |
-| M7 | Generics, package manager, Windows, self-hosting | Dirancang ulang setelah M6 |
+| M7 | Resolusi/pemasangan `std` dan modul otomatis (`qorxc` + `std/`), tooling distribusi/install | `#using <...>` bisa dipakai setelah install tanpa copy manual |
+| M8 | Generics, package manager, Windows, self-hosting | Dirancang ulang setelah M6 |
 
 ## 10. Ukuran keberhasilan
 

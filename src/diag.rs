@@ -11,11 +11,17 @@ pub struct Diag {
     pub code: &'static str,
     pub msg: String,
     pub span: Span,
+    pub help: Option<String>,
 }
 
 impl Diag {
     pub fn new(code: &'static str, msg: impl Into<String>, span: Span) -> Self {
-        Diag { code, msg: msg.into(), span }
+        Diag { code, msg: msg.into(), span, help: None }
+    }
+
+    pub fn with_help(mut self, help: impl Into<String>) -> Self {
+        self.help = Some(help.into());
+        self
     }
 
     pub fn print(&self, file: &str, src: &str) {
@@ -58,11 +64,15 @@ impl Diag {
             src[line_start..line_end].trim_end_matches('\r')
         );
         eprintln!(
-            "{} {} {}{}\n",
+            "{} {} {}{}",
             pad,
             bar,
             " ".repeat(col - 1),
             paint(style, &"^".repeat(width))
         );
+        if let Some(help) = &self.help {
+            eprintln!("{} {}", pad, paint("1;36", &format!("= help: {}", help)));
+        }
+        eprintln!();
     }
 }

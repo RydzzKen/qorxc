@@ -13,6 +13,7 @@ fn llvm(ty: &Type) -> String {
         Type::Str | Type::Ptr(_) | Type::Array(_,_) | Type::Slice(_) | Type::Struct(_) => "ptr".into(),
         Type::Void => "void".into(),
         Type::Opt(inner) => llvm(inner),
+        Type::Err(inner) => llvm(inner),
     }
 }
 fn is_int(ty:&Type)->bool{ ty.is_int() }
@@ -24,6 +25,7 @@ fn align_of(ty:&Type)->usize{
         Type::I32|Type::U32 => 4,
         Type::I64|Type::U64|Type::Isize|Type::Usize|Type::Str|Type::Ptr(_)|Type::Array(_,_)|Type::Slice(_)|Type::Struct(_) => 8,
         Type::Opt(inner) => align_of(inner),
+        Type::Err(_) => 8,
         Type::Void => 1,
     }
 }
@@ -118,7 +120,10 @@ impl Gen {
         match ty { Type::Struct(n)=>self.struct_llvm_type(n), Type::Array(n,inner)=>format!("[{} x {}]", n, llvm(inner)), _=>llvm(ty) }
     }
     fn abi_type(&self, ty:&Type)->String{
-        match ty { Type::Struct(n)=>self.struct_llvm_type(n), Type::Void=>"void".into(), _=>llvm(ty) }
+        match ty { Type::Struct(n)=>self.struct_llvm_type(n), Type::Void=>"void".into(), Type::Err(inner)=>self.err_result_llvm(inner), _=>llvm(ty) }
+    }
+    fn err_result_llvm(&self, inner:&Type)->String{
+        if *inner==Type::Void { "{ i1, i32, ptr }".into() } else { format!("{{ i1, {}, i32, ptr }}", self.abi_type(inner)) }
     }
     fn alloca(&mut self,ty:&Type)->String{ let p=self.fresh("%v"); let t=self.llvm_for_alloca(ty); self.line(format!("{} = alloca {}", p, t)); p }
 
@@ -140,7 +145,7 @@ impl Gen {
             Expr::Unary{op:UnOp::Neg,expr,..}=>self.expr_type(expr)?,
             Expr::Binary{op,left,right,..}=>match op {
                 BinOp::Add|BinOp::Sub|BinOp::Mul|BinOp::Div|BinOp::Mod => { let l=self.expr_type(left)?; let r=self.expr_type(right)?; l.or(r) }
-                BinOp::NullCoalesce => { let l=self.expr_type(left)?; l.and_then(|t| t.inner().cloned()) }
+                BinOp::NullCoalesce => { let l=self.expr_type(left)?; if matches!(l, Some(Type::Err(_))) { return Err(Diag::new("E120", "`??` cannot handle a fallible `!T` value", left.span()).with_help("handle errors with `else` / `else err` instead")); } l.and_then(|t| t.inner().cloned()) }
                 _=>Some(Type::Bool)
             },
             Expr::Call{name,span,..}=>{ let sig=self.funcs.get(name).ok_or_else(|| Diag::new("E101", format!("undeclared function `{}`",name), *span))?; if sig.ret==Type::Void {None} else {Some(sig.ret.clone())} }
@@ -272,6 +277,7 @@ impl Gen {
             BinOp::And|BinOp::Or => { if let Some(want)=&hint { if *want!=Type::Bool { return Err(Self::mismatch(want,"`bool`",span)); } } let (_,l)=self.eval(left,Some(Type::Bool))?; let (_,r)=self.eval(right,Some(Type::Bool))?; let instr=match op{BinOp::And=>"and",BinOp::Or=>"or",_=>unreachable!()}; let out=self.fresh("%t"); self.line(format!("{} = {} i1 {}, {}", out,instr,l,r)); Ok((Type::Bool,out)) }
             BinOp::NullCoalesce => {
                 let lt=self.expr_type(left)?; let opt_ty=lt.ok_or_else(|| Diag::new("E102","cannot infer type for `??` left operand", span))?;
+                if matches!(opt_ty, Type::Err(_)) { return Err(Diag::new("E120", "`??` cannot handle a fallible `!T` value", left.span()).with_help("handle errors with `else` / `else err` instead")); }
                 let inner = opt_ty.inner().cloned().ok_or_else(|| Diag::new("E102", format!("`??` expects an optional type, found `{}`", opt_ty.name()), left.span()))?;
                 let (lty,lv)=self.eval(left,Some(opt_ty.clone()))?; let _=lty; let rv=self.value(right,&inner)?;
                 let is_null = match &opt_ty { Type::Opt(inner) if matches!(inner.as_ref(), Type::Str|Type::Ptr(_)) => { let r=self.fresh("%t"); self.line(format!("{} = icmp eq ptr {}, null", r, lv)); r } Type::Opt(inner) => { let z = if matches!(inner.as_ref(), Type::Bool) {"false"} else {"0"}; let r=self.fresh("%t"); self.line(format!("{} = icmp eq {} {}, {}", r, llvm(inner), lv, z)); r } _=>{ let r=self.fresh("%t"); self.line(format!("{} = icmp eq {} {}, 0", r, llvm(&opt_ty), lv)); r } };
@@ -280,7 +286,12 @@ impl Gen {
         }
     }
 
-    fn value(&mut self,e:&Expr,want:&Type)->Result<String,Diag>{ let (ty,v)=self.eval(e,Some(want.clone()))?; if ty==*want { return Ok(v); } // allow str -> *u8/*i8 for C interop
+    fn value(&mut self,e:&Expr,want:&Type)->Result<String,Diag>{ let (ty,v)=self.eval(e,Some(want.clone()))?;
+        if let Type::Err(inner)=&ty {
+            return Err(Diag::new("E120", format!("fallible value `!{}` must be handled with `else`", inner.name()), e.span())
+                .with_help("bind it with `T value = call() else { ... }` or `T value = call() else err { ... }`"));
+        }
+        if ty==*want { return Ok(v); } // allow str -> *u8/*i8 for C interop
         if matches!((&ty, want), (Type::Str, Type::Ptr(inner)) if matches!(inner.as_ref(), Type::U8|Type::I8)) { return Ok(v); }
         if matches!((&ty, want), (Type::Ptr(inner), Type::Ptr(w)) if inner==w) { return Ok(v); }
         if let Type::Opt(inner) = want { if ty == **inner { return Ok(v); } }
@@ -350,6 +361,12 @@ impl Gen {
         if args.len()!=sig.params.len() { return Err(Diag::new("E102", format!("function `{}` expects {} argument(s), found {}", name, sig.params.len(), args.len()), span)); }
         let mut vals=Vec::new(); for (arg,want) in args.iter().zip(sig.params.iter()) { let v=self.value(arg,want)?; vals.push(format!("{} {}", self.abi_type(want), v)); }
         if sig.ret==Type::Void { if let Some(want)=hint { return Err(Self::mismatch(&want,"`void`",span)); } self.line(format!("call void @{}({})", name, vals.join(", "))); return Ok((Type::Void,"void".into())); }
+        if let Type::Err(inner)=&sig.ret {
+            if !matches!(hint, Some(Type::Err(_))) {
+                return Err(Diag::new("E120", format!("fallible call to `{}` returns `!{}` and must be handled with `else`", name, inner.name()), span)
+                    .with_help(format!("handle it with `{} v = {}() else {{ ... }}` or `{} v = {}() else err {{ ... }}`", inner.name(), name, inner.name(), name)));
+            }
+        }
         if let Some(want)=hint { if want!=sig.ret { return Err(Self::mismatch(&want,&format!("`{}`",sig.ret.name()),span)); } }
         let r=self.fresh("%t"); self.line(format!("{} = call {} @{}({})", r, self.abi_type(&sig.ret), name, vals.join(", "))); Ok((sig.ret,r))
     }
@@ -424,7 +441,7 @@ impl Gen {
             Expr::Var(name,span)=>self.print_var(name,*span)?,
             Expr::Int(n,span)=>{ if i64::try_from(*n).is_err(){ return Err(Diag::new("E103","number out of range for `i64`",*span)); } self.print_lit(&n.to_string()); }
             Expr::Bool(b,_)=>self.print_lit(&b.to_string()),
-            _=>{ let (ty,v)=self.eval(e,None)?; self.print_value(&ty,&v); }
+            _=>{ let (ty,v)=self.eval(e,None)?; if let Type::Err(inner)=&ty { return Err(Diag::new("E120", format!("fallible value `!{}` must be handled with `else`", inner.name()), e.span()).with_help("bind it with `T value = call() else { ... }` or `T value = call() else err { ... }`")); } self.print_value(&ty,&v); }
         }
         Ok(())
     }
@@ -476,56 +493,170 @@ impl Gen {
         Err(Diag::new("E010","unsupported write target (only io.stderr/io.stdout are supported for now)", target.span()))
     }
 
+    fn build_err_result(&mut self, ok: bool, val: Option<(&str,&Type)>, err: Option<(&str,&str)>, inner: &Type) -> String {
+        let rty = self.err_result_llvm(inner);
+        let mut cur = self.fresh("%t");
+        self.line(format!("{} = insertvalue {} zeroinitializer, i1 {}, 0", cur, rty, if ok { "true" } else { "false" }));
+        if let Some((v, vty)) = val {
+            let next = self.fresh("%t");
+            self.line(format!("{} = insertvalue {} {}, {} {}, 1", next, rty, cur, self.abi_type(vty), v));
+            cur = next;
+        }
+        if let Some((code, msg)) = err {
+            let (ci, mi) = if *inner == Type::Void { (1, 2) } else { (2, 3) };
+            let cnext = self.fresh("%t");
+            self.line(format!("{} = insertvalue {} {}, i32 {}, {}", cnext, rty, cur, code, ci));
+            cur = cnext;
+            let mnext = self.fresh("%t");
+            self.line(format!("{} = insertvalue {} {}, ptr {}, {}", mnext, rty, cur, msg, mi));
+            cur = mnext;
+        }
+        cur
+    }
+
+    fn eval_error_value(&mut self, expr: &Expr) -> Result<(String,String),Diag> {
+        let et = self.expr_type(expr)?;
+        match et {
+            Some(Type::Struct(ref n)) if n == "Error" => {
+                let et = Type::Struct("Error".into());
+                let (_ty, ev) = self.eval(expr, Some(et))?;
+                let st = self.struct_llvm_type("Error");
+                let code = self.fresh("%t");
+                self.line(format!("{} = extractvalue {} {}, 0", code, st, ev));
+                let msg = self.fresh("%t");
+                self.line(format!("{} = extractvalue {} {}, 1", msg, st, ev));
+                Ok((code, msg))
+            }
+            Some(Type::Struct(ref n)) => Err(Diag::new("E122", format!("`fail` expects an `Error` value or an integer code, found `{}`", n), expr.span())
+                .with_help("construct one with `Error { code: ..., message: ... }`")),
+            _ => {
+                let code = self.value(expr, &Type::I32).map_err(|d| Diag::new("E122", d.msg, expr.span())
+                    .with_help("`fail` accepts an `Error { code, message }` value or an `i32` error code"))?;
+                let msg = self.string("error");
+                Ok((code, msg))
+            }
+        }
+    }
+
+    fn emit_err_handler(&mut self, result_val: &str, inner: &Type, else_bind: &Option<(String,Span)>, else_body: &[Stmt], else_span: Span) -> Result<(),Diag> {
+        let res_llvm = self.err_result_llvm(inner);
+        let (code_idx, msg_idx) = if *inner == Type::Void { (1, 2) } else { (2, 3) };
+        let code = self.fresh("%t");
+        self.line(format!("{} = extractvalue {} {}, {}", code, res_llvm, result_val, code_idx));
+        let msg = self.fresh("%t");
+        self.line(format!("{} = extractvalue {} {}, {}", msg, res_llvm, result_val, msg_idx));
+        self.push_scope();
+        if let Some((ename, espan)) = else_bind {
+            let err_ty = Type::Struct("Error".into());
+            let ptr = self.alloca(&err_ty);
+            let st = self.struct_llvm_type("Error");
+            let f0 = self.fresh("%t");
+            self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 0", f0, st, ptr));
+            self.store(&Type::I32, &code, &f0);
+            let f1 = self.fresh("%t");
+            self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 1", f1, st, ptr));
+            self.store(&Type::Str, &msg, &f1);
+            self.define(ename.clone(), err_ty, ptr, *espan)?;
+        }
+        for st in else_body { self.emit_stmt(st)?; }
+        self.pop_scope_with_defers()?;
+        if !self.terminated {
+            return Err(Diag::new("E121", "`else` handler must exit the scope (use `return`, `break`, `continue`, or `fail`)", else_span)
+                .with_help("add an explicit `return`, `break`, `continue`, or `fail` inside the handler"));
+        }
+        Ok(())
+    }
+
     fn emit_stmt(&mut self,s:&Stmt)->Result<(),Diag>{
         if self.terminated { return Ok(()); }
         match s {
             Stmt::Let{ty,name,span,value,volatile}=>{ let v=self.value(value,ty)?; let ptr=self.alloca(ty); self.store(ty,&v,&ptr); self.define_vol(name.clone(),ty.clone(),ptr,*volatile,*span)?; }
-            Stmt::LetElse{ty,name,span,value,else_body,volatile}=>{
-                // Bootstrap semantics: RHS is expected to be optional ?T (or !T modeled as ?T).
-                // On null -> run else_body (must exit scope). On non-null -> unwrap and bind.
-                let opt_ty = Type::Opt(Box::new(ty.clone()));
-                let (rhs_ty, rhs_v) = self.eval(value, Some(opt_ty.clone())).or_else(|_| self.eval(value, Some(ty.clone())))?;
-                let (is_null, unwrapped) = if matches!(&rhs_ty, Type::Opt(_)) {
-                    // null check
-                    let is_null = if matches!(&rhs_v[..], "null") {
-                        "true".to_string()
-                    } else {
-                        let c = self.fresh("%t");
-                        // for pointer-like optionals compare to null; for int/bool optionals treat zero/false as null-ish not ideal, but bootstrap
-                        match &rhs_ty {
-                            Type::Opt(inner) if matches!(inner.as_ref(), Type::Str|Type::Ptr(_)|Type::Opt(_)) => {
-                                self.line(format!("{} = icmp eq ptr {}, null", c, rhs_v));
-                            }
-                            _ => {
-                                // assume integer optional; compare to 0
-                                let inner = if let Type::Opt(inner)=&rhs_ty { inner.as_ref().clone() } else { rhs_ty.clone() };
-                                self.line(format!("{} = icmp eq {} {}, 0", c, llvm(&inner), rhs_v));
-                            }
+            Stmt::LetElse{ty,name,span,value,else_bind,else_body,else_span,volatile}=>{
+                let rhs_ty = self.expr_type(value)?;
+                match rhs_ty {
+                    Some(Type::Err(inner_box)) => {
+                        let inner = *inner_box;
+                        if *ty != inner {
+                            return Err(Diag::new("E102", format!("type mismatch: `{}` binding cannot receive `!{}`", name, inner.name()), *span)
+                                .with_help(format!("declare the binding as `{} {} = ... else {{ ... }}`", inner.name(), name)));
                         }
-                        c
-                    };
-                    // unwrap: for optional representation we use the same value as inner
-                    let inner = if let Type::Opt(inner)=&rhs_ty { inner.as_ref().clone() } else { ty.clone() };
-                    let uv = if inner == *ty { rhs_v.clone() } else { rhs_v.clone() };
-                    (is_null, uv)
-                } else {
-                    // Non-optional RHS but used with else: treat as never-null (just bind)
-                    ("false".to_string(), rhs_v)
-                };
-                let ok_l = self.fresh("ok");
-                let err_l = self.fresh("err");
-                let end_l = self.fresh("okend");
-                self.cond_br(&is_null, &err_l, &ok_l);
-                self.label(&err_l);
-                self.push_scope();
-                for st in else_body { self.emit_stmt(st)?; }
-                self.pop_scope_with_defers()?;
-                if !self.terminated { return Err(Diag::new("E010", "`else` handler must exit the scope (use return/break/continue)", *span)); }
-                self.br(&end_l); // unreachable but keeps labels sane
-                self.label(&ok_l);
-                let ptr=self.alloca(ty); self.store_maybe(ty,&unwrapped,&ptr,*volatile); self.define_vol(name.clone(),ty.clone(),ptr,*volatile,*span)?;
-                self.br(&end_l);
-                self.label(&end_l);
+                        if *ty == Type::Void {
+                            return Err(Diag::new("E102", format!("cannot bind a value from `!void` using `{}`", name), *span)
+                                .with_help("call the function as a statement, e.g. `call() else err { ... }`"));
+                        }
+                        let want = Type::Err(Box::new(inner.clone()));
+                        let (_rty, rhs_v) = self.eval(value, Some(want.clone()))?;
+                        let ok = self.fresh("%t");
+                        self.line(format!("{} = extractvalue {} {}, 0", ok, self.err_result_llvm(&inner), rhs_v));
+                        let ok_l = self.fresh("ok");
+                        let err_l = self.fresh("err");
+                        let end_l = self.fresh("result.end");
+                        self.cond_br(&ok, &ok_l, &err_l);
+                        self.label(&err_l);
+                        self.emit_err_handler(&rhs_v, &inner, else_bind, else_body, *else_span)?;
+                        self.br(&end_l);
+                        self.label(&ok_l);
+                        let val = self.fresh("%t");
+                        self.line(format!("{} = extractvalue {} {}, 1", val, self.err_result_llvm(&inner), rhs_v));
+                        let ptr=self.alloca(ty); self.store_maybe(ty,&val,&ptr,*volatile); self.define_vol(name.clone(),ty.clone(),ptr,*volatile,*span)?;
+                        self.br(&end_l);
+                        self.label(&end_l);
+                    }
+                    Some(Type::Opt(inner)) => {
+                        if *ty != *inner {
+                            return Err(Diag::new("E102", format!("type mismatch: `{}` binding cannot unwrap `?{}`", name, inner.name()), *span)
+                                .with_help(format!("declare the binding as `{} {} = ... else {{ ... }}`", inner.name(), name)));
+                        }
+                        if let Some((_bname, bspan)) = else_bind {
+                            return Err(Diag::new("E123", "optional `?T` values do not carry an error payload to bind in `else`", *bspan)
+                                .with_help("use `else { ... }` without a binding; only `!T` supports `else err { ... }`"));
+                        }
+                        let want = Type::Opt(Box::new((*inner).clone()));
+                        let (_rty, rhs_v) = self.eval(value, Some(want))?;
+                        let is_null = if rhs_v == "null" {
+                            "true".to_string()
+                        } else {
+                            let c = self.fresh("%t");
+                            match inner.as_ref() {
+                                Type::Str|Type::Ptr(_)|Type::Slice(_)|Type::Array(_,_)|Type::Struct(_) => {
+                                    self.line(format!("{} = icmp eq ptr {}, null", c, rhs_v));
+                                }
+                                Type::Bool => {
+                                    self.line(format!("{} = icmp eq i1 {}, false", c, rhs_v));
+                                }
+                                _ => {
+                                    self.line(format!("{} = icmp eq {} {}, 0", c, llvm(&inner), rhs_v));
+                                }
+                            }
+                            c
+                        };
+                        let ok_l = self.fresh("ok");
+                        let err_l = self.fresh("err");
+                        let end_l = self.fresh("okend");
+                        self.cond_br(&is_null, &err_l, &ok_l);
+                        self.label(&err_l);
+                        self.push_scope();
+                        for st in else_body { self.emit_stmt(st)?; }
+                        self.pop_scope_with_defers()?;
+                        if !self.terminated {
+                            return Err(Diag::new("E121", "`else` handler must exit the scope (use `return`, `break`, or `continue`)", *else_span)
+                                .with_help("add an explicit `return`, `break`, or `continue` inside the handler"));
+                        }
+                        self.br(&end_l);
+                        self.label(&ok_l);
+                        let ptr=self.alloca(ty); self.store_maybe(ty,&rhs_v,&ptr,*volatile); self.define_vol(name.clone(),ty.clone(),ptr,*volatile,*span)?;
+                        self.br(&end_l);
+                        self.label(&end_l);
+                    }
+                    Some(other) => {
+                        return Err(Diag::new("E102", format!("`else` requires a `?T` or `!T` value, found `{}`", other.name()), value.span())
+                            .with_help("remove `else` or call a function returning `?T` / `!T`"));
+                    }
+                    None => {
+                        return Err(Diag::new("E102", "`else` requires a value of type `?T` or `!T`", value.span())
+                            .with_help("remove `else` or call a function returning `?T` / `!T`"));
+                    }
+                }
             }
             Stmt::Assign{name,span,op,value}=>{ let (ty,ptr)=self.lookup(name,*span)?; let vol=self.is_volatile(name); let v=match op { AssignOp::Assign=>self.value(value,&ty)?, _=>{ let cur=self.load_maybe(&ty,&ptr,vol); let rhs=self.value(value,&ty)?; let instr=match op{AssignOp::Add=>"add",AssignOp::Sub=>"sub",AssignOp::Mul=>"mul",AssignOp::Div=> if is_unsigned(&ty){"udiv"} else {"sdiv"},AssignOp::Mod=> if is_unsigned(&ty){"urem"} else {"srem"},_=>unreachable!()}; let out=self.fresh("%t"); self.line(format!("{} = {} {} {}, {}", out,instr,llvm(&ty),cur,rhs)); out } }; self.store_maybe(&ty,&v,&ptr,vol); }
             Stmt::AssignTarget{target,value}=>{ let (ty,ptr)=self.eval_lvalue(target)?; let v=self.value(value,&ty)?; let vol=self.lvalue_volatile(target); self.store_maybe(&ty,&v,&ptr,vol); }
@@ -533,18 +664,79 @@ impl Gen {
                 if self.freestanding { return Err(Diag::new("E401","print/println is not available in freestanding mode", Span{start:0,end:0})); }
                 for a in args { self.print_expr(a)?; } if *newline { self.print_lit("\n"); }
             }
-            Stmt::Return(expr,span)=>{ let cur_ret=self.funcs.get("__current__").map(|s|s.ret.clone()).unwrap_or(Type::Void); match (cur_ret, expr) { (Type::Void,None)=>{ self.emit_all_defers()?; self.line("ret void".into()); self.terminated=true; } (Type::Void,Some(e))=>return Err(Diag::new("E102","void function should not return a value", e.span())), (want,Some(e))=>{ let v=self.value(e,&want)?; self.emit_all_defers()?; self.line(format!("ret {} {}", llvm(&want), v)); self.terminated=true; } (want,None)=>return Err(Diag::new("E107", format!("expected a `{}` return value", want.name()), *span)) } }
-            Stmt::Fail(_expr, span)=>{
+            Stmt::Return(expr,span)=>{
                 let cur_ret=self.funcs.get("__current__").map(|s|s.ret.clone()).unwrap_or(Type::Void);
-                match &cur_ret {
-                    Type::Opt(inner) => {
-                        self.emit_all_defers()?;
-                        let ll = llvm(inner);
-                        let zv = if matches!(inner.as_ref(), Type::Str|Type::Ptr(_)|Type::Slice(_)|Type::Array(_,_)|Type::Struct(_)) { "null".to_string() } else if matches!(inner.as_ref(), Type::Bool) { "false".to_string() } else { "0".to_string() };
-                        self.line(format!("ret {} {}", ll, zv));
-                        self.terminated=true;
+                match (cur_ret, expr) {
+                    (Type::Void,None)=>{ self.emit_all_defers()?; self.line("ret void".into()); self.terminated=true; }
+                    (Type::Void,Some(e))=>return Err(Diag::new("E102","void function should not return a value", e.span())),
+                    (Type::Err(inner), maybe_expr) => {
+                        if *inner == Type::Void {
+                            if let Some(e) = maybe_expr {
+                                return Err(Diag::new("E102", "function returning `!void` should not return a value", e.span())
+                                    .with_help("use `return` alone for success or `fail ...` for failure"));
+                            }
+                            let agg = self.build_err_result(true, None, None, &inner);
+                            self.emit_all_defers()?;
+                            self.line(format!("ret {} {}", self.err_result_llvm(&inner), agg));
+                            self.terminated=true;
+                        } else {
+                            let e = match maybe_expr {
+                                Some(e) => e,
+                                None => return Err(Diag::new("E107", format!("expected a `{}` return value", inner.name()), *span)
+                                    .with_help("return a value of type `T`, or use `fail ...` to return an error")),
+                            };
+                            let v = self.value(e, &inner)?;
+                            let agg = self.build_err_result(true, Some((&v, &inner)), None, &inner);
+                            self.emit_all_defers()?;
+                            self.line(format!("ret {} {}", self.err_result_llvm(&inner), agg));
+                            self.terminated=true;
+                        }
                     }
-                    _ => return Err(Diag::new("E102","`fail` can only be used in a function returning an optional/result type (!T/?T)", *span))
+                    (want,Some(e))=>{ let v=self.value(e,&want)?; self.emit_all_defers()?; self.line(format!("ret {} {}", self.abi_type(&want), v)); self.terminated=true; }
+                    (want,None)=>return Err(Diag::new("E107", format!("expected a `{}` return value", want.name()), *span))
+                }
+            }
+            Stmt::Fail(expr, span)=>{
+                let cur_ret=self.funcs.get("__current__").map(|s|s.ret.clone()).unwrap_or(Type::Void);
+                let inner = match &cur_ret {
+                    Type::Err(inner) => inner.as_ref().clone(),
+                    Type::Opt(_) => return Err(Diag::new("E122", "`fail` cannot be used in an optional function returning `?T`", *span)
+                        .with_help("use `return null` for optionals, or change the return type to `!T` for errors")),
+                    _ => return Err(Diag::new("E122", "`fail` can only be used in a function returning `!T`", *span)
+                        .with_help("mark the function as fallible, e.g. `-> !i32` or `-> !void`")),
+                };
+                let (code, msg) = self.eval_error_value(expr)?;
+                let agg = self.build_err_result(false, None, Some((&code, &msg)), &inner);
+                self.emit_all_defers()?;
+                self.line(format!("ret {} {}", self.err_result_llvm(&inner), agg));
+                self.terminated=true;
+            }
+            Stmt::CallElse{call,else_bind,else_body,else_span}=>{
+                let rhs_ty = self.expr_type(call)?;
+                match rhs_ty {
+                    Some(Type::Err(inner_box)) => {
+                        let inner = *inner_box;
+                        let want = Type::Err(Box::new(inner.clone()));
+                        let (_rty, rhs_v) = self.eval(call, Some(want))?;
+                        let ok = self.fresh("%t");
+                        self.line(format!("{} = extractvalue {} {}, 0", ok, self.err_result_llvm(&inner), rhs_v));
+                        let ok_l = self.fresh("ok");
+                        let err_l = self.fresh("err");
+                        let end_l = self.fresh("call.end");
+                        self.cond_br(&ok, &ok_l, &err_l);
+                        self.label(&err_l);
+                        self.emit_err_handler(&rhs_v, &inner, else_bind, else_body, *else_span)?;
+                        self.br(&end_l);
+                        self.label(&ok_l);
+                        self.br(&end_l);
+                        self.label(&end_l);
+                    }
+                    Some(Type::Opt(_)) => return Err(Diag::new("E102", "an optional call result cannot be handled as a bare statement", call.span())
+                        .with_help("bind it with `T value = call() else { ... }`")),
+                    Some(other) => return Err(Diag::new("E102", format!("`else` requires a call returning `!T`, found `{}`", other.name()), call.span())
+                        .with_help("remove `else` if the call is infallible")),
+                    None => return Err(Diag::new("E102", "`else` requires a call returning `!T`", call.span())
+                        .with_help("remove `else` if the call is infallible")),
                 }
             }
             Stmt::If{cond,then_body,else_body}=>{ let cond_v=self.value(cond,&Type::Bool)?; let then_l=self.fresh("then"); let else_l=self.fresh("else"); let end_l=self.fresh("ifend"); let has_else=!else_body.is_empty(); self.cond_br(&cond_v,&then_l, if has_else{&else_l}else{&end_l}); self.label(&then_l); self.push_scope(); for st in then_body { self.emit_stmt(st)?; } self.pop_scope_with_defers()?; let then_term=self.terminated; self.br(&end_l); let mut else_term=false; if has_else { self.label(&else_l); self.push_scope(); for st in else_body { self.emit_stmt(st)?; } self.pop_scope_with_defers()?; else_term=self.terminated; self.br(&end_l); } if has_else && then_term && else_term { self.terminated=true; } else { self.label(&end_l); } }
@@ -569,11 +761,24 @@ impl Gen {
         for p in &f.params { let ptr=self.alloca(&p.ty); self.store(&p.ty, &format!("%arg_{}", p.name), &ptr); self.define(p.name.clone(), p.ty.clone(), ptr, p.span)?; }
         for st in &f.body { self.emit_stmt(st)?; }
         if !self.terminated {
-            if f.ret==Type::Void {
-                self.emit_all_defers()?;
-                self.line("ret void".into());
-            } else {
-                return Err(Diag::new("E107", format!("`{}` must end with `return`", f.name), f.span));
+            match &f.ret {
+                Type::Void => {
+                    self.emit_all_defers()?;
+                    self.line("ret void".into());
+                }
+                Type::Err(inner) if **inner == Type::Void => {
+                    let inner_v = Type::Void;
+                    let agg = self.build_err_result(true, None, None, &inner_v);
+                    self.emit_all_defers()?;
+                    self.line(format!("ret {} {}", self.err_result_llvm(&inner_v), agg));
+                }
+                Type::Err(_) => {
+                    return Err(Diag::new("E107", format!("`{}` must end with `return` or `fail`", f.name), f.span)
+                        .with_help("all paths in a fallible function must return a value or `fail`"));
+                }
+                _ => {
+                    return Err(Diag::new("E107", format!("`{}` must end with `return`", f.name), f.span));
+                }
             }
         }
         let mut attrs = String::new();
@@ -589,7 +794,11 @@ pub fn generate(prog:&Program, triple:&str, freestanding: bool)->Result<String,D
     let mut g=Gen::default();
     g.freestanding = freestanding;
     g.uses = prog.uses.clone();
-    for s in &prog.structs { g.structs.insert(s.name.clone(), StructInfo{ name:s.name.clone(), fields:s.fields.iter().map(|f|(f.name.clone(),f.ty.clone())).collect() }); }
+    g.structs.insert("Error".into(), StructInfo{ name:"Error".into(), fields:vec![("code".into(), Type::I32), ("message".into(), Type::Str)] });
+    for s in &prog.structs {
+        if s.name == "Error" { return Err(Diag::new("E106", "struct `Error` is built in and cannot be redefined", s.span)); }
+        g.structs.insert(s.name.clone(), StructInfo{ name:s.name.clone(), fields:s.fields.iter().map(|f|(f.name.clone(),f.ty.clone())).collect() });
+    }
     for e in &prog.externs { g.funcs.insert(e.name.clone(), FnSig{params:e.params.iter().map(|p|p.ty.clone()).collect(), ret:e.ret.clone()}); }
     for f in &prog.funcs { if g.funcs.contains_key(&f.name) { return Err(Diag::new("E106", format!("function `{}` already exists", f.name), f.span)); } g.funcs.insert(f.name.clone(), FnSig{params:f.params.iter().map(|p|p.ty.clone()).collect(), ret:f.ret.clone()}); }
     let mut funcs_ir=String::new(); for f in &prog.funcs { funcs_ir.push_str(&g.emit_func(f)?); funcs_ir.push('\n'); }

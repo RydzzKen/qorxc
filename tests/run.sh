@@ -272,6 +272,145 @@ Q
 fail_out="$($QORXC run "$tmpdir/failtest.qrx" 2>&1)"
 assert_eq "fail bootstrap" "$(printf '7\nfailed')" "$fail_out"
 
+echo "== m4 full error model (!T) =="
+cat > "$tmpdir/errfull.qrx" << 'Q'
+fn open(bool ok) -> !i32 {
+    defer println "cleanup"
+    if (!ok) {
+        fail Error { code: 7, message: "boom" }
+    }
+    return 42
+}
+
+fn wrap(bool ok) -> !i32 {
+    i32 v = open(ok) else err {
+        println "wrapped"
+        fail err
+    }
+    return v
+}
+
+fn main() -> i32 {
+    i32 v = wrap(true) else {
+        println "unexpected"
+        return 1
+    }
+    println v
+    i32 w = wrap(false) else err {
+        println err.code
+        println err.message
+        return 0
+    }
+    println w
+    return 1
+}
+Q
+errfull_out="$($QORXC run "$tmpdir/errfull.qrx" 2>&1)"
+assert_eq "error payload + propagation + defers on fail" "$(printf 'cleanup\n42\ncleanup\nwrapped\n7\nboom')" "$errfull_out"
+
+cat > "$tmpdir/errvoid.qrx" << 'Q'
+fn check(bool ok) -> !void {
+    if (!ok) {
+        fail Error { code: 9, message: "bad check" }
+    }
+    println "check ok"
+}
+
+fn main() -> i32 {
+    check(true) else err {
+        println err.code
+        return 1
+    }
+    check(false) else err {
+        println err.code
+        println err.message
+        return 0
+    }
+    return 2
+}
+Q
+errvoid_out="$($QORXC run "$tmpdir/errvoid.qrx" 2>&1)"
+assert_eq "!void fallible call handling" "$(printf 'check ok\n9\nbad check')" "$errvoid_out"
+
+echo "== m4 full error diagnostics =="
+cat > "$tmpdir/errunhandled.qrx" << 'Q'
+fn f() -> !i32 {
+    fail 1
+}
+
+fn main() -> i32 {
+    i32 x = f()
+    return 0
+}
+Q
+set +e
+"$QORXC" run "$tmpdir/errunhandled.qrx" >"$tmpdir/errunhandled.out" 2>"$tmpdir/errunhandled.err"
+errunhandled_code=$?
+set -e
+[ "$errunhandled_code" -ne 0 ] || fail "unhandled !T should fail"
+grep -q "E120" "$tmpdir/errunhandled.err" || fail "unhandled !T reports E120"
+grep -q "must be handled with \`else\`" "$tmpdir/errunhandled.err" || fail "unhandled !T explains else"
+grep -q "else err" "$tmpdir/errunhandled.err" || fail "unhandled !T help shows binding form"
+pass "unhandled !T informative error"
+
+cat > "$tmpdir/errnoexit.qrx" << 'Q'
+fn f() -> !i32 {
+    fail 1
+}
+
+fn main() -> i32 {
+    i32 x = f() else {
+        println "ignored"
+    }
+    return 0
+}
+Q
+set +e
+"$QORXC" run "$tmpdir/errnoexit.qrx" >"$tmpdir/errnoexit.out" 2>"$tmpdir/errnoexit.err"
+errnoexit_code=$?
+set -e
+[ "$errnoexit_code" -ne 0 ] || fail "handler without exit should fail"
+grep -q "E121" "$tmpdir/errnoexit.err" || fail "handler without exit reports E121"
+grep -q "must exit the scope" "$tmpdir/errnoexit.err" || fail "handler diagnostic explains exit requirement"
+pass "else handler must exit informative error"
+
+cat > "$tmpdir/errfailnormal.qrx" << 'Q'
+fn main() -> i32 {
+    fail 1
+}
+Q
+set +e
+"$QORXC" run "$tmpdir/errfailnormal.qrx" >"$tmpdir/errfailnormal.out" 2>"$tmpdir/errfailnormal.err"
+errfailnormal_code=$?
+set -e
+[ "$errfailnormal_code" -ne 0 ] || fail "fail in non-fallible function should fail"
+grep -q "E122" "$tmpdir/errfailnormal.err" || fail "fail outside !T reports E122"
+grep -q "returning \`!T\`" "$tmpdir/errfailnormal.err" || fail "fail diagnostic mentions !T return"
+grep -q -- "-> !i32" "$tmpdir/errfailnormal.err" || fail "fail diagnostic shows !T help"
+pass "fail outside !T informative error"
+
+cat > "$tmpdir/erroptbind.qrx" << 'Q'
+fn f() -> ?i32 {
+    return null
+}
+
+fn main() -> i32 {
+    i32 x = f() else err {
+        return 1
+    }
+    return 0
+}
+Q
+set +e
+"$QORXC" run "$tmpdir/erroptbind.qrx" >"$tmpdir/erroptbind.out" 2>"$tmpdir/erroptbind.err"
+erroptbind_code=$?
+set -e
+[ "$erroptbind_code" -ne 0 ] || fail "binding error on optional should fail"
+grep -q "E123" "$tmpdir/erroptbind.err" || fail "else err on optional reports E123"
+grep -q "optional \`?T\`" "$tmpdir/erroptbind.err" || fail "optional binding diagnostic explains ?T"
+grep -q "only \`!T\` supports" "$tmpdir/erroptbind.err" || fail "optional binding help mentions !T"
+pass "optional cannot bind error payload"
+
 echo "== m6 udp =="
 udp_out="$($QORXC run examples/udp.qrx 2>&1)"
 echo "$udp_out" | grep -q "recv bytes:" || fail "udp recv bytes"
@@ -319,6 +458,100 @@ fn main() -> i32 {
 Q
 proc_out="$($QORXC run "$tmpdir/proc.qrx" 2>&1)"
 assert_eq "process module" $'0\n4' "$proc_out"
+
+echo "== m7 std tooling =="
+list_out="$("$QORXC" std list 2>&1)"
+echo "$list_out" | grep -q "process" || fail "std list mentions process"
+echo "$list_out" | grep -q "core/simd" || fail "std list mentions core/simd"
+pass "std list"
+
+which_out="$(QORX_STD_PATH="" "$QORXC" std which process 2>&1)"
+echo "$which_out" | grep -q "<std>/process.qrx" || fail "std which embedded process (got: $which_out)"
+pass "std which embedded std"
+
+prefix="$tmpdir/prefix"
+install_out="$("$QORXC" std install --prefix "$prefix" 2>&1)"
+echo "$install_out" | grep -q "installed" || fail "std install --prefix output"
+[ -f "$prefix/share/qorx/std/process.qrx" ] || fail "std install process.qrx"
+[ -f "$prefix/share/qorx/std/core/simd.qrx" ] || fail "std install core/simd.qrx"
+pass "std install --prefix"
+
+xdg="$tmpdir/xdg"
+user_install_out="$(XDG_DATA_HOME="$xdg" HOME="$tmpdir/home" "$QORXC" std install --user 2>&1)"
+echo "$user_install_out" | grep -q "installed" || fail "std install --user output"
+[ -f "$xdg/qorx/std/process.qrx" ] || fail "std install --user process.qrx"
+pass "std install --user"
+
+# Isolated binary cwd with no std/ nearby: bundled std must still work.
+iso="$tmpdir/isolated"
+work="$tmpdir/work"
+mkdir -p "$iso" "$work"
+cp "$QORXC" "$iso/qorxc"
+cat > "$work/usestd.qrx" << 'Q'
+#using <process> as process
+
+fn main() -> i32 {
+    i32 rc = process.run("true")
+    println rc
+    return 0
+}
+Q
+iso_out="$(cd "$work" && QORX_STD_PATH="" "$iso/qorxc" run usestd.qrx 2>&1)"
+assert_eq "bundled std works after isolated install" "0" "$iso_out"
+
+echo "== m7 informative module errors =="
+cat > "$tmpdir/badmod.qrx" << 'Q'
+#using <no_such_module> as m
+
+fn main() -> i32 {
+    return 0
+}
+Q
+set +e
+QORX_STD_PATH="" "$QORXC" run "$tmpdir/badmod.qrx" >"$tmpdir/badmod.out" 2>"$tmpdir/badmod.err"
+badmod_code=$?
+set -e
+[ "$badmod_code" -ne 0 ] || fail "unknown module should fail"
+grep -q "E201" "$tmpdir/badmod.err" || fail "unknown module reports E201"
+grep -q "module \`no_such_module\` not found" "$tmpdir/badmod.err" || fail "unknown module names module"
+grep -q "Bundled modules:" "$tmpdir/badmod.err" || fail "unknown module lists bundled modules"
+grep -q "qorxc std list" "$tmpdir/badmod.err" || fail "unknown module hints std list"
+grep -q "QORX_STD_PATH" "$tmpdir/badmod.err" || fail "unknown module hints QORX_STD_PATH"
+pass "unknown std module informative error"
+
+cat > "$tmpdir/badlocal.qrx" << 'Q'
+#using "./missing_file.qrx"
+
+fn main() -> i32 {
+    return 0
+}
+Q
+set +e
+"$QORXC" run "$tmpdir/badlocal.qrx" >"$tmpdir/badlocal.out" 2>"$tmpdir/badlocal.err"
+badlocal_code=$?
+set -e
+[ "$badlocal_code" -ne 0 ] || fail "missing local module should fail"
+grep -q "E201" "$tmpdir/badlocal.err" || fail "missing local module reports E201"
+grep -q "cannot find module \`./missing_file.qrx\`" "$tmpdir/badlocal.err" || fail "missing local module names path"
+grep -q "relative to" "$tmpdir/badlocal.err" || fail "missing local module shows base dir"
+pass "missing local module informative error"
+
+cat > "$tmpdir/baditem.qrx" << 'Q'
+#from <process> using { not_a_symbol }
+
+fn main() -> i32 {
+    return 0
+}
+Q
+set +e
+QORX_STD_PATH="" "$QORXC" run "$tmpdir/baditem.qrx" >"$tmpdir/baditem.out" 2>"$tmpdir/baditem.err"
+baditem_code=$?
+set -e
+[ "$baditem_code" -ne 0 ] || fail "missing export should fail"
+grep -q "E202" "$tmpdir/baditem.err" || fail "missing export reports E202"
+grep -q "not_a_symbol" "$tmpdir/baditem.err" || fail "missing export names symbol"
+grep -q "available items" "$tmpdir/baditem.err" || fail "missing export lists available items"
+pass "missing module export informative error"
 
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then

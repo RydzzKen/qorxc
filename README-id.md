@@ -67,11 +67,12 @@ fn main() -> i32 {
 - FFI (dasar): `extern "C" { ... }`
 - `defer` (saat scope keluar, LIFO; juga saat `return`)
 - Modul dasar: `#using <io>`, import file lokal `#using "./file.qrx"`, dan tulis `io.stderr`/`io.stdout` via `<-`
-- Bootstrap error handling: `value else { ... }` pada binding optional (`!T` diparse sebagai alias bootstrap)
+- Error handling (`!T`): tipe bawaan `Error { code, message }`, binding error `else err { ... }`, `fail` dengan `Error` atau shorthand integer, propagasi eksplisit `fail err`, `!void`, defer saat gagal, diagnostik informatif `E120`-`E123`
 - Bootstrap freestanding: `--freestanding --target ...` (tanpa runtime OS), `volatile`, inline `asm("...")`, `cpu.halt()`
 - Bootstrap atomics: `atomic_load/store/add/sub/cas` (`seq_cst`)
 - Bootstrap std/runtime M6: UDP socket (`net` via extern C), thread pthread, `core/simd` (`Vec4`/`dot`), `alloc` (malloc/free)
 - Bootstrap modul process (`std/process.qrx`): `run`/`spawn`/`status`/`output`
+- Stdlib bawaan & tooling modul: `qorxc std list/install/which/paths`, `std/` ter-embed jadi langsung jalan setelah `cargo install`, override `QORX_STD_PATH`, diagnostik modul E201/E202 informatif
 - `print`, `println`, dan interpolasi `{name}`
 
 ## Roadmap
@@ -80,16 +81,18 @@ fn main() -> i32 {
 - [x] M4 (bootstrap): FFI, defer, `io` dasar/pemanggilan C (kriteria terpenuhi)
 - [x] M4 (inti): loading modul file lokal dasar (`#using "./file.qrx"`)
 - [x] M4 (lanjutan): namespace/alias module (`as`, `#from ... using { ... }`) dan bootstrap `fail` untuk `!T`
-- [ ] M4 penuh final: model error `!T` penuh (payload/binding/propagasi) sesuai spesifikasi final
+- [x] M4 penuh final: model error `!T` penuh (payload binding, propagasi, `!void`, defer saat gagal, diagnostik)
 - [x] M5 (bootstrap): `--freestanding`, volatile, atomics, asm; kernel ELF bisa dibangun (siap QEMU)
 - [x] M6 (bootstrap): `net` (UDP via extern C), `thread` (pthread), SIMD (`core/simd` Vec4/dot), `alloc` (malloc/free)
-- [ ] M7: generics, package manager, Windows, self-hosting
+- [x] M7: bundled std/module resolution, auto-install tooling (`qorxc std list/install/which/paths`), informative module errors
+- [ ] M8: generics, package manager, Windows, self-hosting
+- [ ] M9-M10 (Fase 4): keamanan memori tanpa mengorbankan performa dan tanpa GC — ownership + batas `unsafe`, lalu referensi aman/lifetime/borrow checker
 
 ## Belum ada
 
-Model error `!T` penuh (payload/binding/propagasi), semantik modul lebih lengkap, fat slice, semantik cast/volatile penuh, API atomics/memory-order lebih lengkap, layer stdlib/runtime penuh.
+Semantik modul lebih lengkap, fat slice, semantik cast/volatile penuh, API atomics/memory-order lebih lengkap, layer stdlib/runtime penuh.
 
-Lihat [PRD.md](PRD.md) untuk arah desain dan [CHANGELOG.md](CHANGELOG.md) untuk perubahan.
+Lihat [docs/ROADMAP.md](docs/ROADMAP.md) untuk roadmap hidup lengkap beserta kriterianya, [PRD.md](PRD.md) untuk arah desain awal, dan [CHANGELOG.md](CHANGELOG.md) untuk perubahan.
 
 ## Lisensi
 

@@ -18,6 +18,7 @@ pub enum Type {
     Void,
     Ptr(Box<Type>),
     Opt(Box<Type>),
+    Err(Box<Type>),
     Array(usize, Box<Type>),
     Slice(Box<Type>),
     Struct(String),
@@ -58,6 +59,7 @@ impl Type {
             Type::Void => "void".into(),
             Type::Ptr(inner) => format!("*{}", inner.name()),
             Type::Opt(inner) => format!("?{}", inner.name()),
+            Type::Err(inner) => format!("!{}", inner.name()),
             Type::Array(n, inner) => format!("[{}]{}", n, inner.name()),
             Type::Slice(inner) => format!("[]{}", inner.name()),
             Type::Struct(name) => name.clone(),
@@ -111,11 +113,12 @@ impl Expr {
 #[derive(Debug, Clone)]
 pub enum Stmt {
     Let { ty: Type, name: String, span: Span, value: Expr, volatile: bool },
-    LetElse { ty: Type, name: String, span: Span, value: Expr, else_body: Vec<Stmt>, volatile: bool },
+    LetElse { ty: Type, name: String, span: Span, value: Expr, else_bind: Option<(String, Span)>, else_body: Vec<Stmt>, else_span: Span, volatile: bool },
     Assign { name: String, span: Span, op: AssignOp, value: Expr },
     AssignTarget { target: Expr, value: Expr },
     Print { args: Vec<Expr>, newline: bool },
     Return(Option<Expr>, Span),
+    CallElse { call: Expr, else_bind: Option<(String, Span)>, else_body: Vec<Stmt>, else_span: Span },
     If { cond: Expr, then_body: Vec<Stmt>, else_body: Vec<Stmt> },
     While { cond: Expr, body: Vec<Stmt> },
     For { init: Box<Stmt>, cond: Expr, step: Box<Stmt>, body: Vec<Stmt> },
@@ -139,7 +142,7 @@ pub struct StructDef { pub name: String, pub fields: Vec<Field>, pub packed: boo
 #[derive(Debug, Clone)]
 pub struct ExternFunc { pub name: String, pub params: Vec<Param>, pub ret: Type, pub span: Span }
 #[derive(Debug, Clone)]
-pub struct UseDecl { pub path: String, pub alias: Option<String>, pub items: Vec<(String, Option<String>)> }
+pub struct UseDecl { pub path: String, pub alias: Option<String>, pub items: Vec<(String, Option<String>)>, pub span: Span }
 #[derive(Debug)]
 pub struct Program { pub funcs: Vec<Func>, pub structs: Vec<StructDef>, pub externs: Vec<ExternFunc>, pub uses: Vec<UseDecl> }
 
@@ -156,7 +159,7 @@ impl Parser {
 
     fn parse_type(&mut self) -> Result<Type, Diag> {
         if self.eat(&Tok::Question) { let inner=self.parse_type()?; return Ok(Type::Opt(Box::new(inner))); }
-        if self.eat(&Tok::Bang) { let inner=self.parse_type()?; return Ok(Type::Opt(Box::new(inner))); } // bootstrap: !T treated as ?T
+        if self.eat(&Tok::Bang) { let inner=self.parse_type()?; return Ok(Type::Err(Box::new(inner))); }
         if self.eat(&Tok::Star) { let inner=self.parse_type()?; return Ok(Type::Ptr(Box::new(inner))); }
         if self.eat(&Tok::LBracket) {
             if self.eat(&Tok::RBracket) { let inner=self.parse_type()?; return Ok(Type::Slice(Box::new(inner))); }
@@ -176,6 +179,7 @@ impl Parser {
                 break;
             }
         }
+        if ty_name == "void" { return Ok(Type::Void); }
         if let Some(t)=Type::from_name(&ty_name) { return Ok(t); }
         Ok(Type::Struct(ty_name))
     }
@@ -289,11 +293,32 @@ impl Parser {
     fn expect_paren_cond(&mut self, keyword:&str)->Result<Expr,Diag>{ if !self.eat(&Tok::LParen) { return Err(Diag::new("E004", format!("expected '(' after '{}' keyword", keyword), self.peek_span())); } let cond=self.expr()?; self.expect(Tok::RParen, "`)`")?; Ok(cond) }
     fn block(&mut self)->Result<Vec<Stmt>,Diag>{ self.expect(Tok::LBrace, "`{`")?; let mut body=Vec::new(); loop { self.skip_newlines(); if *self.peek()==Tok::RBrace {break;} if *self.peek()==Tok::Eof { return Err(Diag::new("E010","expected `}`", self.peek_span())); } body.push(self.stmt()?); if !matches!(self.peek(), Tok::Newline|Tok::RBrace) { return Err(Diag::new("E015","expected a new line", self.peek_span())); } } self.expect(Tok::RBrace, "`}`")?; Ok(body) }
 
+    fn parse_else_handler(&mut self) -> Result<Option<(Option<(String, Span)>, Vec<Stmt>, Span)>, Diag> {
+        let is_else = matches!(self.peek(), Tok::Ident(s) if s == "else");
+        if !is_else { return Ok(None); }
+        let else_span = self.peek_span();
+        self.next(); // else
+        let mut bind = None;
+        if let Tok::Ident(name) = self.peek().clone() {
+            if matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::LBrace)) {
+                let sp = self.peek_span();
+                self.next();
+                bind = Some((name, sp));
+            }
+        }
+        if *self.peek() != Tok::LBrace {
+            return Err(Diag::new("E016", "expected `{` after `else` handler", self.peek_span())
+                .with_help("write `else { ... }` or `else err { ... }`"));
+        }
+        let body = self.block()?;
+        Ok(Some((bind, body, else_span)))
+    }
+
     fn simple_stmt(&mut self)->Result<Stmt,Diag>{
         // optional type let: ?T x = ...
         if *self.peek()==Tok::Question {
             let ty=self.parse_type()?; let (name,span)=self.ident()?; self.expect(Tok::Assign,"`=`")?; let value=self.expr()?;
-            if let Tok::Ident(s)=self.peek() { if s=="else" && matches!(self.toks.get(self.i+1).map(|t|&t.tok), Some(Tok::LBrace)) { self.next(); let else_body=self.block()?; return Ok(Stmt::LetElse{ty,name,span,value,else_body,volatile:false}); } }
+            if let Some((else_bind, else_body, else_span)) = self.parse_else_handler()? { return Ok(Stmt::LetElse{ty,name,span,value,else_bind,else_body,else_span,volatile:false}); }
             return Ok(Stmt::Let{ty,name,span,value,volatile:false});
         }
         // pointer/array/slice typed let or deref assign: *ptr = ...
@@ -309,7 +334,7 @@ impl Parser {
                     let (name,span)=self.ident()?;
                     if *self.peek()==Tok::Assign {
                         self.next(); let value=self.expr()?;
-                        if let Tok::Ident(s)=self.peek() { if s=="else" && matches!(self.toks.get(self.i+1).map(|t|&t.tok), Some(Tok::LBrace)) { self.next(); let else_body=self.block()?; return Ok(Stmt::LetElse{ty,name,span,value,else_body,volatile:false}); } }
+                        if let Some((else_bind, else_body, else_span)) = self.parse_else_handler()? { return Ok(Stmt::LetElse{ty,name,span,value,else_bind,else_body,else_span,volatile:false}); }
                         return Ok(Stmt::Let{ty,name,span,value,volatile:false});
                     }
                     if matches!(self.peek(), Tok::Newline | Tok::RBrace) {
@@ -321,7 +346,10 @@ impl Parser {
             // fall through to expr-based statement
             let e=self.expr()?;
             if Self::assign_op(self.peek()).is_some() { self.next(); let value=self.expr()?; return Ok(Stmt::AssignTarget{target:e,value}); }
-            if let Expr::Call{..}=e { return Ok(Stmt::ExprStmt(e)); }
+            if matches!(e, Expr::Call{..}) {
+                if let Some((else_bind, else_body, else_span)) = self.parse_else_handler()? { return Ok(Stmt::CallElse{call:e,else_bind,else_body,else_span}); }
+                return Ok(Stmt::ExprStmt(e));
+            }
             return Err(Diag::new("E010","expected a statement", e.span()));
         }
         let (word,span)=self.ident()?;
@@ -330,7 +358,7 @@ impl Parser {
             let (name,nspan)=self.ident()?;
             if self.eat(&Tok::Assign) {
                 let value=self.expr()?;
-                if let Tok::Ident(s)=self.peek() { if s=="else" && matches!(self.toks.get(self.i+1).map(|t|&t.tok), Some(Tok::LBrace)) { self.next(); let else_body=self.block()?; return Ok(Stmt::LetElse{ty,name,span:nspan,value,else_body,volatile:true}); } }
+                if let Some((else_bind, else_body, else_span)) = self.parse_else_handler()? { return Ok(Stmt::LetElse{ty,name,span:nspan,value,else_bind,else_body,else_span,volatile:true}); }
                 return Ok(Stmt::Let{ty,name,span:nspan,value,volatile:true});
             }
             return Ok(Stmt::Let{ty,name,span:nspan,value:Expr::Zero(nspan),volatile:true});
@@ -361,7 +389,7 @@ impl Parser {
             let (name,nspan)=self.ident()?; if name=="true"||name=="false"||Type::from_name(&name).is_some() { return Err(Diag::new("E014","this word cannot be used as a variable name", nspan)); }
             if self.eat(&Tok::Assign) {
                 let value=self.expr()?;
-                if let Tok::Ident(s)=self.peek() { if s=="else" && matches!(self.toks.get(self.i+1).map(|t|&t.tok), Some(Tok::LBrace)) { self.next(); let else_body=self.block()?; return Ok(Stmt::LetElse{ty,name,span:nspan,value,else_body,volatile:false}); } }
+                if let Some((else_bind, else_body, else_span)) = self.parse_else_handler()? { return Ok(Stmt::LetElse{ty,name,span:nspan,value,else_bind,else_body,else_span,volatile:false}); }
                 return Ok(Stmt::Let{ty,name,span:nspan,value,volatile:false});
             }
             return Ok(Stmt::Let{ty,name,span:nspan,value:Expr::Zero(nspan),volatile:false});
@@ -373,7 +401,7 @@ impl Parser {
             // Heuristic: two idents followed by '=' means typed let
             if self.toks.get(self.i+1).map(|t|&t.tok)==Some(&Tok::Assign) {
                 let (name,nspan)=self.ident()?; self.expect(Tok::Assign,"`=`")?; let value=self.expr()?;
-                if let Tok::Ident(s)=self.peek() { if s=="else" && matches!(self.toks.get(self.i+1).map(|t|&t.tok), Some(Tok::LBrace)) { self.next(); let else_body=self.block()?; return Ok(Stmt::LetElse{ty:Type::Struct(word), name, span:nspan, value, else_body, volatile:false}); } }
+                if let Some((else_bind, else_body, else_span)) = self.parse_else_handler()? { return Ok(Stmt::LetElse{ty:Type::Struct(word), name, span:nspan, value, else_bind, else_body, else_span, volatile:false}); }
                 return Ok(Stmt::Let{ty:Type::Struct(word), name, span:nspan, value, volatile:false});
             }
             if matches!(self.toks.get(self.i+1).map(|t|&t.tok), Some(Tok::Newline) | Some(Tok::RBrace)) {
@@ -381,7 +409,7 @@ impl Parser {
             }
         }
         if let Some(op)=Self::assign_op(self.peek()) { self.next(); let value=self.expr()?; return Ok(Stmt::Assign{name:word,span,op,value}); }
-        if *self.peek()==Tok::LParen { self.next(); let mut args=Vec::new(); self.skip_newlines(); if *self.peek()!=Tok::RParen { args.push(self.expr()?); while self.eat(&Tok::Comma){ self.skip_newlines(); args.push(self.expr()?);} } let close=self.expect(Tok::RParen,"`)`")?; return Ok(Stmt::ExprStmt(Expr::Call{name:word,args,span:Span{start:span.start,end:close.span.end}})); }
+        if *self.peek()==Tok::LParen { self.next(); let mut args=Vec::new(); self.skip_newlines(); if *self.peek()!=Tok::RParen { args.push(self.expr()?); while self.eat(&Tok::Comma){ self.skip_newlines(); args.push(self.expr()?);} } let close=self.expect(Tok::RParen,"`)`")?; let e=Expr::Call{name:word,args,span:Span{start:span.start,end:close.span.end}}; if let Some((else_bind, else_body, else_span)) = self.parse_else_handler()? { return Ok(Stmt::CallElse{call:e,else_bind,else_body,else_span}); } return Ok(Stmt::ExprStmt(e)); }
         // could be field assignment like p.port = ... or p->port = ... (parsed as expr target above is better, but we already consumed ident)
         // reconstruct: treat as var then postfix? too late.
         // Handle ident.field / ident->field assignment by backing up not possible.
@@ -405,7 +433,10 @@ impl Parser {
             }
             if *self.peek()==Tok::LArrow { self.next(); let value=self.expr()?; return Ok(Stmt::Write{target:e, value}); }
             if Self::assign_op(self.peek()).is_some() { self.next(); let value=self.expr()?; return Ok(Stmt::AssignTarget{target:e,value}); }
-            if let Expr::Call{..}=e { return Ok(Stmt::ExprStmt(e)); }
+            if matches!(e, Expr::Call{..}) {
+                if let Some((else_bind, else_body, else_span)) = self.parse_else_handler()? { return Ok(Stmt::CallElse{call:e,else_bind,else_body,else_span}); }
+                return Ok(Stmt::ExprStmt(e));
+            }
             return Err(Diag::new("E010","expected a statement", e.span()));
         }
         Err(Diag::new("E010", "expected a statement", span))
@@ -514,6 +545,7 @@ pub fn parse(toks: Vec<Token>) -> Result<Program, Diag> {
                 p.skip_newlines(); continue;
             } else {
                 // #using / #from
+                let use_start = p.peek_span().start;
                 p.next(); // #
                 let (dir,_) = p.ident()?;
                 if dir == "using" {
@@ -522,7 +554,7 @@ pub fn parse(toks: Vec<Token>) -> Result<Program, Diag> {
                     if *p.peek()==Tok::Lt {
                         p.next();
                         while *p.peek()!=Tok::Gt && *p.peek()!=Tok::Newline && *p.peek()!=Tok::Eof {
-                            match p.next().tok { Tok::Ident(s)=>{ if !path.is_empty() {path.push('/');} path.push_str(&s); }, Tok::Slash=>path.push('/'), Tok::Dot=>path.push('.'), Tok::Minus=>path.push('-'), Tok::Int(n)=>{ if !path.is_empty(){path.push('/');} path.push_str(&n.to_string()); }, _=>{} }
+                            match p.next().tok { Tok::Ident(s)=>{ if !path.is_empty() && !path.ends_with('/') {path.push('/');} path.push_str(&s); }, Tok::Slash=>{ if !path.ends_with('/') { path.push('/'); } }, Tok::Dot=>path.push('.'), Tok::Minus=>path.push('-'), Tok::Int(n)=>{ if !path.is_empty(){path.push('/');} path.push_str(&n.to_string()); }, _=>{} }
                         }
                         if *p.peek()==Tok::Gt { p.next(); }
                     } else if let Tok::Str(parts)=p.peek().clone() {
@@ -533,14 +565,15 @@ pub fn parse(toks: Vec<Token>) -> Result<Program, Diag> {
                     }
                     let mut alias = None;
                     if let Tok::Ident(s)=p.peek().clone() { if s=="as" { p.next(); let (a,_)=p.ident()?; alias = Some(a); } }
-                    uses.push(UseDecl{ path, alias, items: Vec::new() });
+                    let use_end = p.toks[p.i.saturating_sub(1)].span.end;
+                    uses.push(UseDecl{ path, alias, items: Vec::new(), span: Span{start:use_start,end:use_end} });
                 } else if dir == "from" {
                     // #from <path> using { name, name as alias }
                     let mut path = String::new();
                     if *p.peek()==Tok::Lt {
                         p.next();
                         while *p.peek()!=Tok::Gt && *p.peek()!=Tok::Newline && *p.peek()!=Tok::Eof {
-                            match p.next().tok { Tok::Ident(s)=>{ if !path.is_empty() {path.push('/');} path.push_str(&s); }, Tok::Slash=>path.push('/'), Tok::Dot=>path.push('.'), Tok::Minus=>path.push('-'), Tok::Int(n)=>{ if !path.is_empty(){path.push('/');} path.push_str(&n.to_string()); }, _=>{} }
+                            match p.next().tok { Tok::Ident(s)=>{ if !path.is_empty() && !path.ends_with('/') {path.push('/');} path.push_str(&s); }, Tok::Slash=>{ if !path.ends_with('/') { path.push('/'); } }, Tok::Dot=>path.push('.'), Tok::Minus=>path.push('-'), Tok::Int(n)=>{ if !path.is_empty(){path.push('/');} path.push_str(&n.to_string()); }, _=>{} }
                         }
                         if *p.peek()==Tok::Gt { p.next(); }
                     } else if let Tok::Str(parts)=p.peek().clone() {
@@ -565,7 +598,8 @@ pub fn parse(toks: Vec<Token>) -> Result<Program, Diag> {
                         p.skip_newlines();
                     }
                     p.expect(Tok::RBrace, "`}`")?;
-                    uses.push(UseDecl{ path, alias: None, items });
+                    let use_end = p.toks[p.i.saturating_sub(1)].span.end;
+                    uses.push(UseDecl{ path, alias: None, items, span: Span{start:use_start,end:use_end} });
                 } else {
                     while *p.peek()!=Tok::Newline && *p.peek()!=Tok::Eof { p.next(); }
                 }

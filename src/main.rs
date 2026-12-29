@@ -5,9 +5,14 @@ mod parser;
 
 use std::path::PathBuf;
 use std::process::{exit, Command};
+use std::rc::Rc;
 
 const EXT: &str = "qrx";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+mod std_bundle {
+    include!(concat!(env!("OUT_DIR"), "/std_bundle.rs"));
+}
 
 fn help_text(color: bool) -> String {
     let (cyan, green, yellow, reset, bold) = if color {
@@ -16,7 +21,18 @@ fn help_text(color: bool) -> String {
         ("", "", "", "", "")
     };
     format!(
-        "{bold}Qorx compiler{reset} ({cyan}qorxc{reset})\n\n{bold}Usage:{reset}\n  {cyan}qorxc{reset} {cyan}run{reset} {yellow}<file.qrx>{reset} [options]   Compile and run\n  {cyan}qorxc{reset} {yellow}<file.qrx>{reset} [options]       Compile\n\n{bold}Options:{reset}\n  {green}-o{reset} {yellow}<name>{reset}          Output file name\n  {green}-s{reset}, {green}--strip{reset}        Strip symbols from output binary\n  {green}--emit-llvm{reset}        Emit LLVM IR only (.ll)\n  {green}--freestanding{reset}     Compile freestanding object (no OS runtime)\n  {green}--target{reset} {yellow}<triple>{reset}  Set target triple\n  {green}-h{reset}, {green}--help{reset}         Show this help\n  {green}-V{reset}, {green}--version{reset}      Show version"
+        "{bold}Qorx compiler{reset} ({cyan}qorxc{reset})\n\n{bold}Usage:{reset}\n  {cyan}qorxc{reset} {cyan}run{reset} {yellow}<file.qrx>{reset} [options]   Compile and run\n  {cyan}qorxc{reset} {yellow}<file.qrx>{reset} [options]       Compile\n  {cyan}qorxc{reset} {cyan}std{reset} <command>               Manage the standard library\n\n{bold}Options:{reset}\n  {green}-o{reset} {yellow}<name>{reset}          Output file name\n  {green}-s{reset}, {green}--strip{reset}        Strip symbols from output binary\n  {green}--emit-llvm{reset}        Emit LLVM IR only (.ll)\n  {green}--freestanding{reset}     Compile freestanding object (no OS runtime)\n  {green}--target{reset} {yellow}<triple>{reset}  Set target triple\n  {green}-h{reset}, {green}--help{reset}         Show this help\n  {green}-V{reset}, {green}--version{reset}      Show version"
+    )
+}
+
+fn std_help_text(color: bool) -> String {
+    let (cyan, green, yellow, reset, bold) = if color {
+        ("\x1b[1;36m", "\x1b[32m", "\x1b[33m", "\x1b[0m", "\x1b[1m")
+    } else {
+        ("", "", "", "", "")
+    };
+    format!(
+        "{bold}qorxc std{reset} — standard library tooling\n\n{bold}Commands:{reset}\n  {cyan}qorxc std list{reset}                       List bundled std modules\n  {cyan}qorxc std install{reset} [options]          Install bundled std modules to disk\n  {cyan}qorxc std which{reset} {yellow}<module>{reset}           Show where a module resolves from\n  {cyan}qorxc std paths{reset}                      Show searched std directories\n\n{bold}Install options:{reset}\n  {green}--user{reset}             Install to user data dir (~/.local/share/qorx/std)\n  {green}--system{reset}           Install to /usr/share/qorx/std\n  {green}--prefix{reset} {yellow}<dir>{reset}     Install to <dir>/share/qorx/std\n\nIf no option is given, install tries the system dir and falls back to the user dir.\nModules are also bundled into the compiler, so #using <name> works without installing.\nSet QORX_STD_PATH (path list) to override filesystem std search."
     )
 }
 
@@ -38,6 +54,18 @@ fn err_prefix() -> String {
 
 fn fail(msg: &str) -> ! {
     eprintln!("{}: {}", err_prefix(), msg);
+    exit(1)
+}
+
+fn fail_with_hint(msg: &str, hint: Option<&str>) -> ! {
+    eprintln!("{}: {}", err_prefix(), msg);
+    if let Some(h) = hint {
+        if color_stderr() {
+            eprintln!("\x1b[1;36m  = help:\x1b[0m {}", h);
+        } else {
+            eprintln!("  = help: {}", h);
+        }
+    }
     exit(1)
 }
 
@@ -64,11 +92,430 @@ fn target_triple() -> String {
         .unwrap_or_else(|| String::from("x86_64-pc-linux-gnu"))
 }
 
+fn bundled_modules() -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut v: Vec<(&'static str, &'static str, &'static str)> = std_bundle::STD_FILES
+        .iter()
+        .map(|(rel, src)| {
+            let rel: &'static str = rel;
+            let src: &'static str = src;
+            let key = if let Some(k) = rel.strip_suffix("/mod.qrx") {
+                k
+            } else if let Some(k) = rel.strip_suffix(".qrx") {
+                k
+            } else {
+                rel
+            };
+            (key, rel, src)
+        })
+        .collect();
+    v.sort_by_key(|(key, _, _)| *key);
+    v
+}
+
+fn embedded_source(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    for (key, rel, src) in bundled_modules() {
+        if key == name {
+            return Some((key, rel, src));
+        }
+    }
+    None
+}
+
+fn is_builtin_module(name: &str) -> bool {
+    matches!(
+        name,
+        "io" | "core" | "core/cpu" | "core/atomic" | "core/volatile" | "core/mem"
+    )
+}
+
+fn user_std_dir() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("qorx").join("std");
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("qorx")
+                .join("std");
+        }
+    }
+    PathBuf::from(".local").join("share").join("qorx").join("std")
+}
+
+fn system_std_dir() -> PathBuf {
+    PathBuf::from("/usr/share/qorx/std")
+}
+
+fn push_unique_path(v: &mut Vec<PathBuf>, p: PathBuf) {
+    if !v.contains(&p) {
+        v.push(p);
+    }
+}
+
+fn std_search_dirs(base: &PathBuf) -> Vec<PathBuf> {
+    // Explicit override replaces the default filesystem search path.
+    if let Some(envv) = std::env::var_os("QORX_STD_PATH") {
+        let mut dirs = Vec::new();
+        for p in std::env::split_paths(&envv) {
+            if !p.as_os_str().is_empty() {
+                push_unique_path(&mut dirs, p);
+            }
+        }
+        return dirs;
+    }
+
+    let mut dirs = Vec::new();
+    push_unique_path(&mut dirs, base.join("std"));
+    if let Ok(cwd) = std::env::current_dir() {
+        push_unique_path(&mut dirs, cwd.join("std"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Ok(exe) = std::fs::canonicalize(&exe) {
+            if let Some(dir) = exe.parent() {
+                push_unique_path(&mut dirs, dir.join("std"));
+                push_unique_path(&mut dirs, dir.join("../std"));
+                push_unique_path(&mut dirs, dir.join("../../std"));
+                push_unique_path(&mut dirs, dir.join("../share/qorx/std"));
+                push_unique_path(&mut dirs, dir.join("../lib/qorx/std"));
+            }
+        }
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        if !xdg.is_empty() {
+            push_unique_path(&mut dirs, PathBuf::from(xdg).join("qorx").join("std"));
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        if !home.is_empty() {
+            push_unique_path(
+                &mut dirs,
+                PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("qorx")
+                    .join("std"),
+            );
+        }
+    }
+    push_unique_path(&mut dirs, PathBuf::from("/usr/local/share/qorx/std"));
+    push_unique_path(&mut dirs, PathBuf::from("/usr/share/qorx/std"));
+    dirs
+}
+
+fn available_std_list() -> String {
+    bundled_modules()
+        .iter()
+        .map(|(key, _, _)| *key)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+struct ModuleError {
+    msg: String,
+    help: String,
+}
+
+struct ResolvedModule {
+    display: String,
+    key: String,
+    src: String,
+    base: PathBuf,
+}
+
+fn resolve_module(u: &str, base: &PathBuf) -> Result<Option<ResolvedModule>, ModuleError> {
+    let normalized = u.replace("//", "/");
+    let u = normalized.as_str();
+    let is_file = u.ends_with(".qrx")
+        || u.ends_with(".kr")
+        || u.starts_with("./")
+        || u.starts_with("../");
+    if is_file {
+        let p = base.join(u);
+        if !p.exists() {
+            return Err(ModuleError {
+                msg: format!("cannot find module `{}`", u),
+                help: format!(
+                    "looked for `{}` relative to `{}`. Check the path is correct and the file exists.",
+                    p.display(),
+                    base.display()
+                ),
+            });
+        }
+        let src = std::fs::read_to_string(&p).map_err(|e| ModuleError {
+            msg: format!("cannot read module `{}`", p.display()),
+            help: format!("{} (the file must be readable UTF-8 source text)", e),
+        })?;
+        let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        return Ok(Some(ResolvedModule {
+            display: p.display().to_string(),
+            key: canon.display().to_string(),
+            src,
+            base: p.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| base.clone()),
+        }));
+    }
+
+    let dirs = std_search_dirs(base);
+    let mut searched: Vec<String> = Vec::new();
+    for dir in &dirs {
+        let c1 = dir.join(format!("{}.qrx", u));
+        if c1.exists() {
+            let src = std::fs::read_to_string(&c1).map_err(|e| ModuleError {
+                msg: format!("cannot read module `{}`", c1.display()),
+                help: format!("{} (the file must be readable UTF-8 source text)", e),
+            })?;
+            let canon = std::fs::canonicalize(&c1).unwrap_or_else(|_| c1.clone());
+            return Ok(Some(ResolvedModule {
+                display: c1.display().to_string(),
+                key: canon.display().to_string(),
+                src,
+                base: c1.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| dir.clone()),
+            }));
+        }
+        searched.push(c1.display().to_string());
+
+        let c2 = dir.join(u).join("mod.qrx");
+        if c2.exists() {
+            let src = std::fs::read_to_string(&c2).map_err(|e| ModuleError {
+                msg: format!("cannot read module `{}`", c2.display()),
+                help: format!("{} (the file must be readable UTF-8 source text)", e),
+            })?;
+            let canon = std::fs::canonicalize(&c2).unwrap_or_else(|_| c2.clone());
+            return Ok(Some(ResolvedModule {
+                display: c2.display().to_string(),
+                key: canon.display().to_string(),
+                src,
+                base: c2.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| dir.clone()),
+            }));
+        }
+        searched.push(c2.display().to_string());
+    }
+
+    if let Some((_, rel, src)) = embedded_source(u) {
+        return Ok(Some(ResolvedModule {
+            display: format!("<std>/{}", rel),
+            key: format!("embedded:{}", rel),
+            src: src.to_string(),
+            base: base.clone(),
+        }));
+    }
+
+    if is_builtin_module(u) {
+        return Ok(None);
+    }
+
+    let searched_desc = if searched.is_empty() {
+        "no filesystem directories (QORX_STD_PATH is set to an empty path); bundled std was checked".to_string()
+    } else {
+        searched.join(", ")
+    };
+    Err(ModuleError {
+        msg: format!("module `{}` not found", u),
+        help: format!(
+            "searched: {}. Bundled modules: {}. Run `qorxc std list`, install with `qorxc std install`, or set QORX_STD_PATH to custom std directory.",
+            searched_desc,
+            available_std_list()
+        ),
+    })
+}
+
+fn install_bundled_to(dir: &PathBuf) -> Result<usize, String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("cannot create `{}`: {}", dir.display(), e))?;
+    let mut count = 0usize;
+    for (_, rel, src) in bundled_modules() {
+        let dest = dir.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create `{}`: {}", parent.display(), e))?;
+        }
+        std::fs::write(&dest, src)
+            .map_err(|e| format!("cannot write `{}`: {}", dest.display(), e))?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+fn cmd_std_install(args: &[String]) {
+    let mut user = false;
+    let mut system = false;
+    let mut prefix: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                println!("{}", std_help_text(color_stdout()));
+                return;
+            }
+            "--user" => user = true,
+            "--system" => system = true,
+            "--prefix" => {
+                i += 1;
+                if i >= args.len() {
+                    fail_with_hint(
+                        "missing value for `--prefix`",
+                        Some("usage: qorxc std install [--user|--system|--prefix <dir>]"),
+                    );
+                }
+                prefix = Some(PathBuf::from(&args[i]));
+            }
+            other => fail_with_hint(
+                &format!("unknown option for `std install`: {}", other),
+                Some("usage: qorxc std install [--user|--system|--prefix <dir>]"),
+            ),
+        }
+        i += 1;
+    }
+
+    if (user as u8) + (system as u8) + (prefix.is_some() as u8) > 1 {
+        fail_with_hint(
+            "choose only one of `--user`, `--system`, or `--prefix <dir>`",
+            Some("usage: qorxc std install [--user|--system|--prefix <dir>]"),
+        );
+    }
+
+    if let Some(p) = prefix {
+        let dir = p.join("share").join("qorx").join("std");
+        match install_bundled_to(&dir) {
+            Ok(n) => println!("installed {} std modules to {}", n, dir.display()),
+            Err(e) => fail_with_hint(
+                &format!("std install failed: {}", e),
+                Some("choose a writable directory with `--prefix <dir>` or use `--user`"),
+            ),
+        }
+        return;
+    }
+
+    if user {
+        let dir = user_std_dir();
+        match install_bundled_to(&dir) {
+            Ok(n) => println!("installed {} std modules to {}", n, dir.display()),
+            Err(e) => fail_with_hint(
+                &format!("std install failed: {}", e),
+                Some("set HOME/XDG_DATA_HOME to a writable location or use `--prefix <dir>`"),
+            ),
+        }
+        return;
+    }
+
+    if system {
+        let dir = system_std_dir();
+        match install_bundled_to(&dir) {
+            Ok(n) => println!("installed {} std modules to {}", n, dir.display()),
+            Err(e) => fail_with_hint(
+                &format!("system std install failed: {}", e),
+                Some("run with sufficient permissions, or use `--user` / `--prefix <dir>`"),
+            ),
+        }
+        return;
+    }
+
+    // Default: try system location, fall back to the user data directory.
+    let sys = system_std_dir();
+    match install_bundled_to(&sys) {
+        Ok(n) => println!("installed {} std modules to {}", n, sys.display()),
+        Err(sys_err) => {
+            let dir = user_std_dir();
+            match install_bundled_to(&dir) {
+                Ok(n) => {
+                    eprintln!(
+                        "note: system std install skipped ({}); installed {} std modules to {}",
+                        sys_err,
+                        n,
+                        dir.display()
+                    );
+                }
+                Err(user_err) => fail_with_hint(
+                    &format!(
+                        "std install failed (system: {}; user: {})",
+                        sys_err, user_err
+                    ),
+                    Some("choose a writable directory with `--prefix <dir>` or set QORX_STD_PATH"),
+                ),
+            }
+        }
+    }
+}
+
+fn cmd_std(args: &[String]) {
+    if args.is_empty() {
+        eprintln!("{}", std_help_text(color_stderr()));
+        exit(1);
+    }
+    match args[0].as_str() {
+        "-h" | "--help" => println!("{}", std_help_text(color_stdout())),
+        "list" => {
+            println!("Bundled standard modules:");
+            for (key, _, _) in bundled_modules() {
+                println!("  {}", key);
+            }
+        }
+        "install" => cmd_std_install(&args[1..]),
+        "which" => {
+            let raw = match args.get(1) {
+                Some(s) => s.trim().trim_start_matches('<').trim_end_matches('>'),
+                None => fail_with_hint(
+                    "missing module name",
+                    Some("usage: qorxc std which <module>"),
+                ),
+            };
+            if args.len() > 2 {
+                fail_with_hint(
+                    &format!("unexpected argument: {}", args[2]),
+                    Some("usage: qorxc std which <module>"),
+                );
+            }
+            let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            match resolve_module(raw, &base) {
+                Ok(Some(m)) => println!("{}", m.display),
+                Ok(None) => println!("builtin"),
+                Err(e) => fail_with_hint(&e.msg, Some(&e.help)),
+            }
+        }
+        "paths" => {
+            let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            if std::env::var_os("QORX_STD_PATH").is_some() {
+                println!("QORX_STD_PATH override is active:");
+            }
+            let dirs = std_search_dirs(&base);
+            if dirs.is_empty() {
+                println!("  (no filesystem directories; bundled std still available)");
+            }
+            for dir in dirs {
+                let status = if dir.is_dir() { "exists" } else { "missing" };
+                println!("  {} [{}]", dir.display(), status);
+            }
+        }
+        other => fail_with_hint(
+            &format!("unknown std subcommand `{}`", other),
+            Some("usage: qorxc std <list|install|which|paths>"),
+        ),
+    }
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!("{}", help_text(color_stderr()));
         exit(1);
+    }
+
+    if args[0] == "std" {
+        let rest = args[1..].to_vec();
+        cmd_std(&rest);
+        return;
+    }
+    if args[0] == "install-std" {
+        let rest = args[1..].to_vec();
+        cmd_std_install(&rest);
+        return;
+    }
+    if args[0] == "--help-std" {
+        println!("{}", std_help_text(color_stdout()));
+        return;
     }
 
     let run = args.first().map_or(false, |a| a == "run");
@@ -121,69 +568,70 @@ fn main() {
         Err(d) => { d.print(&input, &src); exit(1) }
     };
 
-    // Basic module loader: resolve local file imports and aliases
+    // Module loader: resolve local file imports and standard modules.
     let base = path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
     let mut seen = std::collections::HashSet::new();
-    if let Ok(c) = std::fs::canonicalize(&path) { seen.insert(c); }
+    if let Ok(c) = std::fs::canonicalize(&path) {
+        seen.insert(c.display().to_string());
+    }
 
     #[derive(Clone)]
-    struct ModItem { use_decl: parser::UseDecl, base: PathBuf }
-    let mut queue: Vec<ModItem> = prog.uses.iter().cloned().map(|u| ModItem{use_decl:u, base:base.clone()}).collect();
-    let mut i = 0;
-    fn resolve_module(u: &str, base: &PathBuf) -> Option<PathBuf> {
-        let is_file = u.ends_with(".qrx") || u.ends_with(".kr") || u.starts_with("./") || u.starts_with("../");
-        if is_file {
-            let p = base.join(u);
-            if p.exists() { return Some(p); }
-            return Some(p);
-        }
-        // <name> style module: try std/<name>.qrx, std/<name>/mod.qrx
-        let mut candidates: Vec<PathBuf> = vec![
-            base.join("std").join(format!("{}.qrx", u)),
-            base.join("std").join(u).join("mod.qrx"),
-            base.join("../std").join(format!("{}.qrx", u)),
-            base.join("../std").join(u).join("mod.qrx"),
-        ];
-        if let Ok(cwd) = std::env::current_dir() {
-            candidates.push(cwd.join("std").join(format!("{}.qrx", u)));
-            candidates.push(cwd.join("std").join(u).join("mod.qrx"));
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                candidates.push(dir.join("std").join(format!("{}.qrx", u)));
-                candidates.push(dir.join("../std").join(format!("{}.qrx", u)));
-                candidates.push(dir.join("../../std").join(format!("{}.qrx", u)));
-            }
-        }
-        candidates.push(PathBuf::from("/usr/share/qorx/std").join(format!("{}.qrx", u)));
-        candidates.push(PathBuf::from("/usr/share/qorx/std").join(u).join("mod.qrx"));
-        for c in candidates { if c.exists() { return Some(c); } }
-        None
+    struct ModItem {
+        use_decl: parser::UseDecl,
+        base: PathBuf,
+        file: String,
+        source: Rc<String>,
     }
+    let root_source = Rc::new(src.clone());
+    let mut queue: Vec<ModItem> = prog
+        .uses
+        .iter()
+        .cloned()
+        .map(|u| ModItem {
+            use_decl: u,
+            base: base.clone(),
+            file: input.clone(),
+            source: root_source.clone(),
+        })
+        .collect();
+    let mut i = 0;
 
     while i < queue.len() {
         let item = queue[i].clone();
         i += 1;
         let u = item.use_decl.path.clone();
-        let import_path = match resolve_module(&u, &item.base) {
-            Some(p) => p,
-            None => continue, // builtin/unknown module name (kept as no-op for now)
+        let resolved = match resolve_module(&u, &item.base) {
+            Ok(Some(m)) => m,
+            Ok(None) => continue, // builtin module: no source file needed
+            Err(e) => {
+                let d = diag::Diag::new("E201", e.msg, item.use_decl.span).with_help(e.help);
+                d.print(&item.file, &item.source);
+                exit(1);
+            }
         };
-        let canon = std::fs::canonicalize(&import_path).unwrap_or(import_path.clone());
-        if !seen.insert(canon.clone()) { continue; }
-        let sub_src = std::fs::read_to_string(&import_path)
-            .unwrap_or_else(|e| fail(&format!("cannot read module '{}': {}", u, e)));
+        if !seen.insert(resolved.key.clone()) {
+            continue;
+        }
+        let sub_src = resolved.src;
         let (sub_toks, sub_warnings) = match lexer::lex(&sub_src) {
             Ok(v) => v,
-            Err(d) => { d.print(&import_path.display().to_string(), &sub_src); exit(1) }
+            Err(d) => { d.print(&resolved.display, &sub_src); exit(1) }
         };
-        for w in &sub_warnings { w.print(&import_path.display().to_string(), &sub_src); }
+        for w in &sub_warnings { w.print(&resolved.display, &sub_src); }
         let sub_prog = match parser::parse(sub_toks) {
             Ok(v) => v,
-            Err(d) => { d.print(&import_path.display().to_string(), &sub_src); exit(1) }
+            Err(d) => { d.print(&resolved.display, &sub_src); exit(1) }
         };
-        let sub_base = import_path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
-        for nu in &sub_prog.uses { queue.push(ModItem{use_decl:nu.clone(), base:sub_base.clone()}); }
+        let sub_base = resolved.base.clone();
+        let sub_rc = Rc::new(sub_src);
+        for nu in &sub_prog.uses {
+            queue.push(ModItem {
+                use_decl: nu.clone(),
+                base: sub_base.clone(),
+                file: resolved.display.clone(),
+                source: sub_rc.clone(),
+            });
+        }
 
         // Namespace/alias handling
         let alias = item.use_decl.alias.clone();
@@ -199,18 +647,42 @@ fn main() {
         if !items.is_empty() {
             // selective import: only listed symbols (+ optional local alias)
             for (name, local_alias) in &items {
+                let mut found = false;
                 if let Some(f) = sub_prog.funcs.iter().find(|f| &f.name == name) {
                     let mut nf = f.clone();
                     if let Some(a) = local_alias { nf.name = a.clone(); } else { nf.name = name.clone(); }
                     funcs.push(nf);
+                    found = true;
                 } else if let Some(st) = sub_prog.structs.iter().find(|s| &s.name == name) {
                     let mut ns = st.clone();
                     if let Some(a) = local_alias { ns.name = a.clone(); } else { ns.name = name.clone(); }
                     structs.push(ns);
+                    found = true;
                 } else if let Some(e) = sub_prog.externs.iter().find(|e| &e.name == name) {
                     let mut ne = e.clone();
                     if let Some(a) = local_alias { ne.name = a.clone(); } else { ne.name = name.clone(); }
                     externs.push(ne);
+                    found = true;
+                }
+                if !found {
+                    let mut avail: Vec<String> = Vec::new();
+                    for f in &sub_prog.funcs { avail.push(f.name.clone()); }
+                    for s in &sub_prog.structs { avail.push(s.name.clone()); }
+                    for e in &sub_prog.externs { avail.push(e.name.clone()); }
+                    avail.sort();
+                    avail.dedup();
+                    let d = diag::Diag::new(
+                        "E202",
+                        format!("module `{}` has no exported item `{}`", u, name),
+                        item.use_decl.span,
+                    )
+                    .with_help(format!(
+                        "available items in `{}`: {}",
+                        resolved.display,
+                        if avail.is_empty() { "(none)".to_string() } else { avail.join(", ") }
+                    ));
+                    d.print(&item.file, &item.source);
+                    exit(1);
                 }
             }
         } else {

@@ -67,11 +67,12 @@ fn main() -> i32 {
 - FFI (basic): `extern "C" { ... }`
 - `defer` (scope-exit, LIFO; also runs on `return`)
 - Basic modules: `#using <io>`, local file imports `#using "./file.qrx"`, and `io.stderr`/`io.stdout` write via `<-`
-- Error handling bootstrap: `value else { ... }` on optional bindings (`!T` parsed as bootstrap alias)
+- Error handling (`!T`): built-in `Error { code, message }`, `else err { ... }` error binding, `fail` with `Error` or integer shorthand, explicit `fail err` propagation, `!void`, defers on failure, informative `E120`-`E123` diagnostics
 - Freestanding bootstrap: `--freestanding --target ...` (no OS runtime), `volatile`, inline `asm("...")`, `cpu.halt()`
 - Atomics bootstrap: `atomic_load/store/add/sub/cas` (`seq_cst`)
 - M6 bootstrap std/runtime examples: UDP sockets (`net` via extern C), pthread threads, `core/simd` (`Vec4`/`dot`), `alloc` (malloc/free)
 - Process module bootstrap (`std/process.qrx`): `run`/`spawn`/`status`/`output`
+- Bundled stdlib & module tooling: `qorxc std list/install/which/paths`, embedded `std/` works after `cargo install`, `QORX_STD_PATH` override, informative E201/E202 module diagnostics
 - `print`, `println`, and `{name}` interpolation
 
 ## Roadmap
@@ -80,16 +81,18 @@ fn main() -> i32 {
 - [x] M4 (bootstrap): FFI, defer, basic `io`/C calls (criteria met)
 - [x] M4 (core): basic local module file loading (`#using "./file.qrx"`)
 - [x] M4 (continued): namespace/alias modules (`as`, `#from ... using { ... }`) and bootstrap `fail` for `!T`
-- [ ] M4 final: full `!T` error model (payload/binding/propagation) per final spec
+- [x] M4 final: full `!T` error model (payload binding, propagation, `!void`, defers on fail, diagnostics)
 - [x] M5 (bootstrap): `--freestanding`, volatile, atomics, asm; kernel ELF builds (QEMU-ready)
 - [x] M6 (bootstrap): `net` (UDP via extern C), `thread` (pthread), SIMD (`core/simd` Vec4/dot), `alloc` (malloc/free)
-- [ ] M7: generics, package manager, Windows, self-hosting
+- [x] M7: bundled std/module resolution, auto-install tooling (`qorxc std list/install/which/paths`), informative module errors
+- [ ] M8: generics, package manager, Windows, self-hosting
+- [ ] M9-M10 (Phase 4): memory safety without GC/performance loss — ownership + `unsafe` boundary, then safe references/lifetimes/borrow checking
 
 ## Not yet
 
-Full `!T` error model (payload/binding/propagation), richer module system semantics, fat slices, full casts/volatile semantics, richer atomics/memory-order API, full stdlib/runtime layers.
+Richer module system semantics, fat slices, full casts/volatile semantics, richer atomics/memory-order API, full stdlib/runtime layers.
 
-See [PRD.md](PRD.md) for the design direction and [CHANGELOG.md](CHANGELOG.md) for changes.
+See [docs/ROADMAP.md](docs/ROADMAP.md) for the full living roadmap and criteria, [PRD.md](PRD.md) for the original design direction, and [CHANGELOG.md](CHANGELOG.md) for changes.
 
 ## License
 
