@@ -1,0 +1,99 @@
+#using <alloc>
+
+extern "C" {
+    fn memcpy(*u8 dst, *u8 src, u64 n) -> *u8
+}
+
+fn sm_streq(*u8 a, *u8 b) -> bool {
+    i64 i = 0
+    while (true) {
+        *u8 pa = (a as i64 + i) as *u8
+        *u8 pb = (b as i64 + i) as *u8
+        if (*pa != *pb) { return false }
+        if (*pa == 0) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// Simple linear string-key map with i64 values.
+// Keys are stored as pointer addresses (caller owns string memory).
+struct StrMapI64 {
+    *i64 keys
+    *i64 values
+    i64 len
+    i64 cap
+}
+
+fn sm_new() -> StrMapI64 {
+    return StrMapI64 { keys: 0 as *i64, values: 0 as *i64, len: 0, cap: 0 }
+}
+
+fn sm_len(StrMapI64 m) -> i64 { return m.len }
+
+fn sm_free(StrMapI64 m) {
+    if (m.keys != 0 as *i64) { dealloc(m.keys as *u8) }
+    if (m.values != 0 as *i64) { dealloc(m.values as *u8) }
+}
+
+fn sm_key_at(StrMapI64 m, i64 idx) -> *u8 {
+    *i64 p = ((m.keys as i64) + idx * 8) as *i64
+    return (*p) as *u8
+}
+
+fn sm_find(StrMapI64 m, *u8 key) -> i64 {
+    i64 i = 0
+    while (i < m.len) {
+        *u8 kp = sm_key_at(m, i)
+        if (sm_streq(kp, key)) { return i }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn sm_get(StrMapI64 m, *u8 key, *bool ok) -> i64 {
+    *ok = false
+    i64 idx = sm_find(m, key)
+    if (idx < 0) { return 0 }
+    *i64 p = ((m.values as i64) + idx * 8) as *i64
+    *ok = true
+    return *p
+}
+
+fn sm_grow(StrMapI64 m) -> StrMapI64 {
+    i64 new_cap = m.cap * 2
+    if (new_cap < 8) { new_cap = 8 }
+    *i64 new_keys = alloc(new_cap * 8) as *i64
+    *i64 new_vals = alloc(new_cap * 8) as *i64
+    if (m.len > 0) {
+        memcpy(new_keys as *u8, m.keys as *u8, (m.len * 8) as u64)
+        memcpy(new_vals as *u8, m.values as *u8, (m.len * 8) as u64)
+    }
+    if (m.keys != 0 as *i64) { dealloc(m.keys as *u8) }
+    if (m.values != 0 as *i64) { dealloc(m.values as *u8) }
+    m.keys = new_keys
+    m.values = new_vals
+    m.cap = new_cap
+    return m
+}
+
+// Set or insert. Key pointer is stored as-is (caller owns string lifetime).
+fn sm_set(StrMapI64 m, *u8 key, i64 value) -> StrMapI64 {
+    i64 idx = sm_find(m, key)
+    if (idx >= 0) {
+        *i64 p = ((m.values as i64) + idx * 8) as *i64
+        *p = value
+        return m
+    }
+    if (m.len + 1 > m.cap) { m = sm_grow(m) }
+    *i64 kp = ((m.keys as i64) + m.len * 8) as *i64
+    *kp = key as i64
+    *i64 vp = ((m.values as i64) + m.len * 8) as *i64
+    *vp = value
+    m.len = m.len + 1
+    return m
+}
+
+fn sm_has(StrMapI64 m, *u8 key) -> bool {
+    return sm_find(m, key) >= 0
+}

@@ -56,6 +56,9 @@ impl StructInfo {
     fn llvm_name(&self)->String{ format!("%struct.{}", self.name) }
 }
 
+#[derive(Clone)]
+struct EnumInfo { variants: HashMap<String,(i64, Option<Type>)>, has_payload: bool }
+
 #[derive(Default)]
 struct Gen {
     globals: String,
@@ -80,17 +83,54 @@ struct Gen {
     func_instances: HashMap<String, String>,
     pending_funcs: Vec<Func>,
     enums: HashMap<String, crate::parser::EnumDef>,
+    enum_infos: HashMap<String, EnumInfo>,
 }
 
 impl Gen {
     fn is_enum(&self, name:&str)->bool{ self.enums.contains_key(name) }
+    fn enum_has_payload(&self, name:&str)->bool{ self.enum_infos.get(name).map(|e| e.has_payload).unwrap_or(false) }
+    fn enum_variant_info(&self, enum_name:&str, variant:&str, span:Span)->Result<(i64, Option<Type>),Diag>{
+        let e=self.enum_infos.get(enum_name).ok_or_else(|| Diag::new("E101", format!("unknown enum `{}`", enum_name), span))?;
+        e.variants.get(variant).cloned().ok_or_else(|| Diag::new("E102", format!("enum `{}` has no variant `{}`", enum_name, variant), span))
+    }
     fn enum_variant_value(&self, enum_name:&str, variant:&str, span:Span)->Result<i64,Diag>{
-        let e=self.enums.get(enum_name).ok_or_else(|| Diag::new("E101", format!("unknown enum `{}`", enum_name), span))?;
-        e.variants.iter().find(|v| v.name==variant).map(|v| v.value).ok_or_else(|| Diag::new("E102", format!("enum `{}` has no variant `{}`", enum_name, variant), span))
+        Ok(self.enum_variant_info(enum_name,variant,span)?.0)
+    }
+    fn enum_llvm_name(&self, name:&str)->String{ format!("%enum.{}", name.replace('.', "_")) }
+    fn enum_payload_slot_ty() -> Type { Type::I64 }
+    fn enum_payload_slot_llvm() -> &'static str { "i64" }
+    fn pack_payload_to_i64(&mut self, ty:&Type, val:&str) -> String {
+        let r=self.fresh("%t");
+        match ty {
+            Type::Ptr(_) | Type::Str | Type::Array(_,_) | Type::Slice(_) => { self.line(format!("{} = ptrtoint ptr {} to i64", r, val)); r }
+            Type::Bool => { self.line(format!("{} = zext i1 {} to i64", r, val)); r }
+            Type::I64|Type::U64|Type::Usize|Type::Isize => { self.line(format!("{} = add i64 0, {}", r, val)); r }
+            Type::I32 => { self.line(format!("{} = sext i32 {} to i64", r, val)); r }
+            Type::U32 => { self.line(format!("{} = zext i32 {} to i64", r, val)); r }
+            Type::I16 => { self.line(format!("{} = sext i16 {} to i64", r, val)); r }
+            Type::U16 => { self.line(format!("{} = zext i16 {} to i64", r, val)); r }
+            Type::I8 => { self.line(format!("{} = sext i8 {} to i64", r, val)); r }
+            Type::U8 => { self.line(format!("{} = zext i8 {} to i64", r, val)); r }
+            Type::Struct(name) if self.is_enum(name) && !self.enum_has_payload(name) => { self.line(format!("{} = sext i32 {} to i64", r, val)); r }
+            _ => { self.line(format!("{} = ptrtoint ptr {} to i64", r, val)); r } // fallback: pointer-like
+        }
+    }
+    fn unpack_payload_from_i64(&mut self, ty:&Type, val:&str) -> String {
+        let r=self.fresh("%t");
+        match ty {
+            Type::Ptr(_) | Type::Str | Type::Array(_,_) | Type::Slice(_) => { self.line(format!("{} = inttoptr i64 {} to ptr", r, val)); r }
+            Type::Bool => { self.line(format!("{} = trunc i64 {} to i1", r, val)); r }
+            Type::I64|Type::U64|Type::Usize|Type::Isize => { self.line(format!("{} = add i64 0, {}", r, val)); r }
+            Type::I32|Type::U32 => { self.line(format!("{} = trunc i64 {} to i32", r, val)); r }
+            Type::I16|Type::U16 => { self.line(format!("{} = trunc i64 {} to i16", r, val)); r }
+            Type::I8|Type::U8 => { self.line(format!("{} = trunc i64 {} to i8", r, val)); r }
+            Type::Struct(name) if self.is_enum(name) && !self.enum_has_payload(name) => { self.line(format!("{} = trunc i64 {} to i32", r, val)); r }
+            _ => { self.line(format!("{} = inttoptr i64 {} to ptr", r, val)); r }
+        }
     }
     fn normalize_type_name(&self, ty:&Type)->Type{
         match ty {
-            Type::Struct(n) if self.is_enum(n)=>Type::I32,
+            Type::Struct(n) if self.is_enum(n) && !self.enum_has_payload(n)=>Type::I32,
             Type::Ptr(i)=>Type::Ptr(Box::new(self.normalize_type_name(i))),
             Type::Opt(i)=>Type::Opt(Box::new(self.normalize_type_name(i))),
             Type::Err(i)=>Type::Err(Box::new(self.normalize_type_name(i))),
@@ -178,9 +218,13 @@ impl Gen {
             _=>type_mangle(ty),
         }
     }
+    fn enum_llvm_type(&self, _name:&str)->String{
+        "{ i32, i64 }".into()
+    }
     fn llvm_for_alloca(&self, ty:&Type)->String{
         match ty {
-            Type::Struct(n) if self.is_enum(n)=>"i32".into(),
+            Type::Struct(n) if self.is_enum(n) && !self.enum_has_payload(n)=>"i32".into(),
+            Type::Struct(n) if self.is_enum(n)=>self.enum_llvm_type(n),
             Type::Struct(n)=>self.struct_llvm_type(n),
             Type::App(base,args)=>{ let k=self.app_struct_key(base,args); self.struct_llvm_type(&k) },
             Type::Array(n,inner)=>format!("[{} x {}]", n, llvm(inner)),
@@ -189,7 +233,8 @@ impl Gen {
     }
     fn abi_type(&self, ty:&Type)->String{
         match ty {
-            Type::Struct(n) if self.is_enum(n)=>"i32".into(),
+            Type::Struct(n) if self.is_enum(n) && !self.enum_has_payload(n)=>"i32".into(),
+            Type::Struct(n) if self.is_enum(n)=>self.enum_llvm_type(n),
             Type::Struct(n)=>self.struct_llvm_type(n),
             Type::App(base,args)=>{ let k=self.app_struct_key(base,args); self.struct_llvm_type(&k) },
             Type::Void=>"void".into(),
@@ -294,7 +339,7 @@ impl Gen {
     }
     fn resolve_type(&mut self, ty:&Type)->Result<Type,Diag>{
         match ty {
-            Type::Struct(n) if self.is_enum(n)=>Ok(Type::I32),
+            Type::Struct(n) if self.is_enum(n) && !self.enum_has_payload(n)=>Ok(Type::I32),
             Type::App(base,args)=>{
                 let mut rargs=Vec::new();
                 for a in args { rargs.push(self.resolve_type(a)?); }
@@ -480,6 +525,15 @@ impl Gen {
                 _=>Some(Type::Bool)
             },
             Expr::Call{name,type_args,args,span}=>{
+                if let Some(dot)=name.rfind('.') {
+                    let en=&name[..dot];
+                    let variant=&name[dot+1..];
+                    if self.is_enum(en) {
+                        let (_tag,payload)=self.enum_variant_info(en,variant,*span)?;
+                        if payload.is_some() { return Ok(Some(Type::Struct(en.to_string()))); }
+                        return Ok(Some(if self.enum_has_payload(en) { Type::Struct(en.to_string()) } else { Type::I32 }));
+                    }
+                }
                 if let Some(gf)=self.generic_funcs.get(name).cloned() {
                     let map=self.infer_generic_map(&gf,type_args,args,&None,*span)?;
                     let ret=self.preview_type(&gf.ret,&map);
@@ -497,7 +551,11 @@ impl Gen {
             Expr::Deref(inner,_)=>{ match self.expr_type(inner)? { Some(Type::Ptr(t))=>Some(*t), _=>None } }
             Expr::Field{expr,field,span}=>{
                 if let Expr::Var(name,_) = expr.as_ref() {
-                    if self.is_enum(name) { return Ok(Some(Type::I32)); }
+                    if self.is_enum(name) {
+                        let (_tag,payload)=self.enum_variant_info(name,field,*span)?;
+                        if payload.is_some() { return Ok(Some(Type::Struct(name.clone()))); }
+                        return Ok(Some(if self.enum_has_payload(name) { Type::Struct(name.clone()) } else { Type::I32 }));
+                    }
                 }
                 let t=self.expr_type(expr)?; if let Some(n)=t.as_ref().and_then(|ty| self.struct_key_for_type(ty)) { let si=self.structs.get(&n).ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", n), *span))?; Some(si.field_index(field).ok_or_else(|| Diag::new("E102", format!("no field `{}` on `{}`", field, n), *span))?.1) } else { None }
             }
@@ -534,7 +592,15 @@ impl Gen {
             Expr::Str(parts,span)=>{ if let Some(t)=&hint { let ok = *t==Type::Str || matches!(t, Type::Ptr(inner) if matches!(inner.as_ref(), Type::U8|Type::I8)); if !ok { return Err(Self::mismatch(t,"`str`",*span)); } } let mut text=String::new(); for p in parts { match p { Part::Lit(s)=>text.push_str(s), Part::Var(..)=>return Err(Diag::new("E105","`{var}` interpolation in string values is only supported in print/println for now", *span)) } } let ty = match &hint { Some(t) if matches!(t, Type::Ptr(inner) if matches!(inner.as_ref(), Type::U8|Type::I8)) => t.clone(), _ => Type::Str }; Ok((ty,self.string(&text))) }
             Expr::Var(name,span)=>{
                 if let Ok((ty,ptr)) = self.lookup(name,*span) {
-                    if let Some(want)=&hint { if ty!=*want { if let Type::Opt(inner)=want { if ty!=**inner { return Err(Self::mismatch(want,&format!("`{}`",ty.name()),*span)); } } else { return Err(Self::mismatch(want,&format!("`{}`",ty.name()),*span)); } } }
+                    if let Some(want)=&hint {
+                        if !Self::types_compat(&ty,want) {
+                            if let Type::Opt(inner)=want {
+                                if !Self::types_compat(&ty,inner) { return Err(Self::mismatch(want,&format!("`{}`",ty.name()),*span)); }
+                            } else {
+                                return Err(Self::mismatch(want,&format!("`{}`",ty.name()),*span));
+                            }
+                        }
+                    }
                     let v=self.load_maybe(&ty,&ptr,self.is_volatile(name));
                     Ok((ty,v))
                 } else if self.funcs.contains_key(name) {
@@ -554,7 +620,17 @@ impl Gen {
             Expr::Field{expr,field,span}=>{
                 if let Expr::Var(name,_) = expr.as_ref() {
                     if self.is_enum(name) {
-                        let v=self.enum_variant_value(name, field, *span)?;
+                        let (v, payload) = self.enum_variant_info(name, field, *span)?;
+                        if payload.is_some() {
+                            return Err(Diag::new("E102", format!("enum variant `{}.{}` requires a payload value", name, field), *span)
+                                .with_help(format!("use `{}.{ }(value)`", name, field)));
+                        }
+                        if self.enum_has_payload(name) {
+                            let ety = Type::Struct(name.clone());
+                            let agg0 = self.fresh("%t"); self.line(format!("{} = insertvalue {} undef, i32 {}, 0", agg0, self.enum_llvm_type(name), v));
+                            let agg1 = self.fresh("%t"); self.line(format!("{} = insertvalue {} {}, i64 0, 1", agg1, self.enum_llvm_type(name), agg0));
+                            return Ok((ety, agg1));
+                        }
                         let out=self.int_literal(v as i128, &Type::I32, *span)?;
                         if let Some(want)=&hint { if !Self::types_compat(want,&Type::I32) { return Err(Self::mismatch(want,"`i32`",*span)); } return Ok((want.clone(),out)); }
                         return Ok((Type::I32,out));
@@ -628,7 +704,7 @@ impl Gen {
             }
             Type::Array(n,inner)=>Ok(n * self.sizeof_type(inner,span)?),
             Type::Struct(name)=>{
-                if self.is_enum(name) { return Ok(4); }
+                if self.is_enum(name) { return Ok(if self.enum_has_payload(name) { 16 } else { 4 }); }
                 let si=self.structs.get(name).cloned().ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", name), span))?;
                 let mut off=0usize;
                 for (_,fty) in &si.fields {
@@ -657,7 +733,7 @@ impl Gen {
             Type::Err(_)=>Ok(8),
             Type::Array(_,inner)=>self.alignof_type(inner,span),
             Type::Struct(name)=>{
-                if self.is_enum(name) { return Ok(4); }
+                if self.is_enum(name) { return Ok(if self.enum_has_payload(name) { 8 } else { 4 }); }
                 let si=self.structs.get(name).cloned().ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", name), span))?;
                 let mut a=1usize;
                 for (_,fty) in &si.fields { a=a.max(self.alignof_type(fty,span)?); }
@@ -744,6 +820,26 @@ impl Gen {
         return Err(Self::mismatch(want,&format!("`{}`",ty.name()), e.span())); }
 
     fn eval_call(&mut self,name:&str,type_args:&[Type],args:&[Expr],span:Span,hint:Option<Type>)->Result<(Type,String),Diag>{
+        // Enum payload constructor: Enum.Variant(value)
+        if let Some(dot)=name.rfind('.') {
+            let en = &name[..dot];
+            let variant = &name[dot+1..];
+            if self.is_enum(en) {
+                let (tag, payload_ty) = self.enum_variant_info(en, variant, span)?;
+                if let Some(pty)=payload_ty {
+                    if args.len()!=1 { return Err(Diag::new("E102", format!("enum variant `{}.{}` expects 1 payload argument", en, variant), span)); }
+                    let v=self.value(&args[0], &pty)?;
+                    let packed=self.pack_payload_to_i64(&pty, &v);
+                    let ety=Type::Struct(en.to_string());
+                    let agg0=self.fresh("%t"); self.line(format!("{} = insertvalue {} undef, i32 {}, 0", agg0, self.enum_llvm_type(en), tag));
+                    let agg1=self.fresh("%t"); self.line(format!("{} = insertvalue {} {}, i64 {}, 1", agg1, self.enum_llvm_type(en), agg0, packed));
+                    return Ok((ety, agg1));
+                } else {
+                    return Err(Diag::new("E102", format!("enum variant `{}.{}` has no payload", en, variant), span)
+                        .with_help(format!("use `{}.{}` without parentheses", en, variant)));
+                }
+            }
+        }
         // atomics (M5 minimal, seq_cst)
         if name == "atomic_load" || name == "core.atomic.load" {
             if args.len()!=1 { return Err(Diag::new("E102","atomic_load expects 1 argument (ptr)", span)); }
@@ -1219,72 +1315,136 @@ impl Gen {
                 self.emit_write(target,value)?;
             }
             Stmt::Match{expr,arms,span}=>{
-                let (ty,val)=self.eval(expr,Some(Type::I32))?;
-                if ty != Type::I32 && !is_int(&ty) {
-                    return Err(Diag::new("E102", format!("match expects an integer/enum value, found `{}`", ty.name()), *span));
-                }
-                let end=self.fresh("match.end");
-                let mut next=self.fresh("match.next");
-                let mut has_wild=false;
-                let mut all_terminated=true;
-                let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
-                for (i, arm) in arms.iter().enumerate() {
-                    if has_wild {
-                        return Err(Diag::new("E102", "match arm after `_` is unreachable", *span));
-                    }
-                    let is_last = i + 1 == arms.len();
-                    match &arm.pattern {
-                        crate::parser::MatchPattern::Wildcard(_) => {
-                            has_wild = true;
-                            self.push_scope();
-                            for st in &arm.body { if self.terminated { break; } self.emit_stmt(st)?; }
-                            let arm_terminated = self.terminated;
-                            if !self.terminated { let _ = self.emit_scope_defers()?; self.br(&end); }
-                            self.pop_scope();
-                            all_terminated = all_terminated && arm_terminated;
-                        }
-                        crate::parser::MatchPattern::Int(n, pspan) => {
-                            let nv = i64::try_from(*n).map_err(|_| Diag::new("E103","match integer pattern out of range for i64", *pspan))?;
-                            if !seen.insert(nv) { return Err(Diag::new("E102", format!("duplicate match pattern `{}`", nv), *pspan)); }
-                            let then = self.fresh("match.case");
-                            let next_label = if is_last { end.clone() } else { next.clone() };
-                            let rhs = self.int_literal(nv as i128, &ty, *pspan)?;
-                            let cmp = self.fresh("%t"); self.line(format!("{} = icmp eq {} {}, {}", cmp, llvm(&ty), val, rhs));
-                            self.cond_br(&cmp, &then, &next_label);
-                            self.label(&then);
-                            self.push_scope();
-                            for st in &arm.body { if self.terminated { break; } self.emit_stmt(st)?; }
-                            let arm_terminated = self.terminated;
-                            if !self.terminated { let _ = self.emit_scope_defers()?; self.br(&end); }
-                            self.pop_scope();
-                            all_terminated = all_terminated && arm_terminated;
-                            if !is_last { self.label(&next_label); next = self.fresh("match.next"); }
-                        }
-                        crate::parser::MatchPattern::EnumVariant(en, variant, pspan) => {
-                            let nv = self.enum_variant_value(en, variant, *pspan)?;
-                            if !seen.insert(nv) { return Err(Diag::new("E102", format!("duplicate match pattern `{}.{}`", en, variant), *pspan)); }
-                            let then = self.fresh("match.case");
-                            let next_label = if is_last { end.clone() } else { next.clone() };
-                            let rhs = self.int_literal(nv as i128, &Type::I32, *pspan)?;
-                            let cmp = self.fresh("%t"); self.line(format!("{} = icmp eq {} {}, {}", cmp, llvm(&ty), val, rhs));
-                            self.cond_br(&cmp, &then, &next_label);
-                            self.label(&then);
-                            self.push_scope();
-                            for st in &arm.body { if self.terminated { break; } self.emit_stmt(st)?; }
-                            let arm_terminated = self.terminated;
-                            if !self.terminated { let _ = self.emit_scope_defers()?; self.br(&end); }
-                            self.pop_scope();
-                            all_terminated = all_terminated && arm_terminated;
-                            if !is_last { self.label(&next_label); next = self.fresh("match.next"); }
+                let (ty,val)=self.eval(expr,None)?;
+                let mut is_payload_enum = false;
+                let mut enum_name: Option<String> = None;
+                let mut tag_val = val.clone();
+                if let Type::Struct(n) = &ty {
+                    if self.is_enum(n) {
+                        enum_name = Some(n.clone());
+                        if self.enum_has_payload(n) {
+                            is_payload_enum = true;
+                            let t=self.fresh("%t"); self.line(format!("{} = extractvalue {} {}, 0", t, self.enum_llvm_type(n), val));
+                            tag_val = t;
+                        } else {
+                            // plain enum represented as i32 already
                         }
                     }
                 }
-                let end_used = !has_wild || !all_terminated;
-                if end_used {
-                    self.label(&end);
-                    self.terminated = has_wild && all_terminated;
+                if !is_payload_enum {
+                    // plain enum/int path
+                    let cmp_ty = if matches!(ty, Type::I32) || is_int(&ty) { ty.clone() } else { return Err(Diag::new("E102", format!("match expects an integer/enum value, found `{}`", ty.name()), *span)); };
+                    // ensure tag_val is same as val
+                    if cmp_ty != Type::I32 && !is_int(&cmp_ty) { return Err(Diag::new("E102", format!("match expects an integer/enum value, found `{}`", ty.name()), *span)); }
+                    let end=self.fresh("match.end");
+                    let mut next=self.fresh("match.next");
+                    let mut has_wild=false;
+                    let mut all_terminated=true;
+                    let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
+                    for (i, arm) in arms.iter().enumerate() {
+                        if has_wild { return Err(Diag::new("E102", "match arm after `_` is unreachable", *span)); }
+                        let is_last = i + 1 == arms.len();
+                        match &arm.pattern {
+                            crate::parser::MatchPattern::Wildcard(_) => {
+                                has_wild = true;
+                                self.push_scope();
+                                for st in &arm.body { if self.terminated { break; } self.emit_stmt(st)?; }
+                                let arm_terminated = self.terminated;
+                                if !self.terminated { let _ = self.emit_scope_defers()?; self.br(&end); }
+                                self.pop_scope();
+                                all_terminated = all_terminated && arm_terminated;
+                            }
+                            crate::parser::MatchPattern::Int(n, pspan) => {
+                                let nv = i64::try_from(*n).map_err(|_| Diag::new("E103","match integer pattern out of range for i64", *pspan))?;
+                                if !seen.insert(nv) { return Err(Diag::new("E102", format!("duplicate match pattern `{}`", nv), *pspan)); }
+                                let then = self.fresh("match.case");
+                                let next_label = if is_last { end.clone() } else { next.clone() };
+                                let rhs = self.int_literal(nv as i128, &cmp_ty, *pspan)?;
+                                let cmp = self.fresh("%t"); self.line(format!("{} = icmp eq {} {}, {}", cmp, llvm(&cmp_ty), val, rhs));
+                                self.cond_br(&cmp, &then, &next_label);
+                                self.label(&then);
+                                self.push_scope();
+                                for st in &arm.body { if self.terminated { break; } self.emit_stmt(st)?; }
+                                let arm_terminated = self.terminated;
+                                if !self.terminated { let _ = self.emit_scope_defers()?; self.br(&end); }
+                                self.pop_scope();
+                                all_terminated = all_terminated && arm_terminated;
+                                if !is_last { self.label(&next_label); next = self.fresh("match.next"); }
+                            }
+                            crate::parser::MatchPattern::EnumVariant(en, variant, bind, pspan) => {
+                                let (nv, pty) = self.enum_variant_info(en, variant, *pspan)?;
+                                if bind.is_some() && pty.is_none() { return Err(Diag::new("E102", format!("variant `{}.{}` has no payload to bind", en, variant), *pspan)); }
+                                if !seen.insert(nv) { return Err(Diag::new("E102", format!("duplicate match pattern `{}.{}`", en, variant), *pspan)); }
+                                let then = self.fresh("match.case");
+                                let next_label = if is_last { end.clone() } else { next.clone() };
+                                let rhs = self.int_literal(nv as i128, &Type::I32, *pspan)?;
+                                let cmp = self.fresh("%t"); self.line(format!("{} = icmp eq {} {}, {}", cmp, llvm(&Type::I32), val, rhs));
+                                self.cond_br(&cmp, &then, &next_label);
+                                self.label(&then);
+                                self.push_scope();
+                                // plain enum has no payload binding
+                                for st in &arm.body { if self.terminated { break; } self.emit_stmt(st)?; }
+                                let arm_terminated = self.terminated;
+                                if !self.terminated { let _ = self.emit_scope_defers()?; self.br(&end); }
+                                self.pop_scope();
+                                all_terminated = all_terminated && arm_terminated;
+                                if !is_last { self.label(&next_label); next = self.fresh("match.next"); }
+                            }
+                        }
+                    }
+                    let end_used = !has_wild || !all_terminated;
+                    if end_used { self.label(&end); self.terminated = has_wild && all_terminated; } else { self.terminated = true; }
                 } else {
-                    self.terminated = true;
+                    let ename = enum_name.unwrap_or_else(|| "?".to_string());
+                    let end=self.fresh("match.end");
+                    let mut next=self.fresh("match.next");
+                    let mut has_wild=false;
+                    let mut all_terminated=true;
+                    let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
+                    for (i, arm) in arms.iter().enumerate() {
+                        if has_wild { return Err(Diag::new("E102", "match arm after `_` is unreachable", *span)); }
+                        let is_last = i + 1 == arms.len();
+                        match &arm.pattern {
+                            crate::parser::MatchPattern::Wildcard(_) => {
+                                has_wild = true;
+                                self.push_scope();
+                                for st in &arm.body { if self.terminated { break; } self.emit_stmt(st)?; }
+                                let arm_terminated = self.terminated;
+                                if !self.terminated { let _ = self.emit_scope_defers()?; self.br(&end); }
+                                self.pop_scope();
+                                all_terminated = all_terminated && arm_terminated;
+                            }
+                            crate::parser::MatchPattern::Int(_, pspan) => {
+                                return Err(Diag::new("E102", "integer pattern cannot match a payload enum", *pspan));
+                            }
+                            crate::parser::MatchPattern::EnumVariant(en, variant, bind, pspan) => {
+                                if *en != ename { return Err(Diag::new("E102", format!("pattern enum `{}` does not match value enum `{}`", en, ename), *pspan)); }
+                                let (nv, pty) = self.enum_variant_info(en, variant, *pspan)?;
+                                if !seen.insert(nv) { return Err(Diag::new("E102", format!("duplicate match pattern `{}.{}`", en, variant), *pspan)); }
+                                let then = self.fresh("match.case");
+                                let next_label = if is_last { end.clone() } else { next.clone() };
+                                let rhs = self.int_literal(nv as i128, &Type::I32, *pspan)?;
+                                let cmp = self.fresh("%t"); self.line(format!("{} = icmp eq i32 {}, {}", cmp, tag_val, rhs));
+                                self.cond_br(&cmp, &then, &next_label);
+                                self.label(&then);
+                                self.push_scope();
+                                if let Some(bname)=bind {
+                                    let pty = pty.ok_or_else(|| Diag::new("E102", format!("variant `{}.{}` has no payload to bind", en, variant), *pspan))?;
+                                    let raw=self.fresh("%t"); self.line(format!("{} = extractvalue {} {}, 1", raw, self.enum_llvm_type(en), val));
+                                    let cast=self.unpack_payload_from_i64(&pty, &raw);
+                                    let ptr=self.alloca(&pty); self.store(&pty,&cast,&ptr); self.define(bname.clone(), pty, ptr, *pspan)?;
+                                }
+                                for st in &arm.body { if self.terminated { break; } self.emit_stmt(st)?; }
+                                let arm_terminated = self.terminated;
+                                if !self.terminated { let _ = self.emit_scope_defers()?; self.br(&end); }
+                                self.pop_scope();
+                                all_terminated = all_terminated && arm_terminated;
+                                if !is_last { self.label(&next_label); next = self.fresh("match.next"); }
+                            }
+                        }
+                    }
+                    let end_used = !has_wild || !all_terminated;
+                    if end_used { self.label(&end); self.terminated = has_wild && all_terminated; } else { self.terminated = true; }
                 }
             }
             Stmt::ExprStmt(e)=>{ match e { Expr::Call{name,type_args,args,span}=>{ self.eval_call(name,type_args,args,*span,None)?; } _=>return Err(Diag::new("E010","expression statement is not supported", e.span())) } }
@@ -1336,6 +1496,16 @@ pub fn generate(prog:&Program, triple:&str, freestanding: bool)->Result<String,D
         if g.enums.contains_key(&en.name) || g.structs.contains_key(&en.name) {
             return Err(Diag::new("E106", format!("enum `{}` already exists", en.name), en.span));
         }
+        let mut variants = HashMap::new();
+        let mut has_payload = false;
+        for v in &en.variants {
+            if variants.contains_key(&v.name) {
+                return Err(Diag::new("E106", format!("duplicate enum variant `{}.{}`", en.name, v.name), v.span));
+            }
+            let pty = if let Some(t)=&v.payload { has_payload=true; Some(g.resolve_type(t)?) } else { None };
+            variants.insert(v.name.clone(), (v.value, pty));
+        }
+        g.enum_infos.insert(en.name.clone(), EnumInfo{variants, has_payload});
         g.enums.insert(en.name.clone(), en.clone());
     }
     let mut concrete_structs=Vec::new();

@@ -1005,8 +1005,82 @@ fn main() -> i32 {
 Q
 m8d2vec_out="$($QORXC run "$tmpdir/m8d2vec.qrx" 2>&1)"
 assert_eq "generic vec std" "$(printf '3\n10\n30\n99')" "$m8d2vec_out"
+
 pass "std generic vec module"
 
+cat > "$tmpdir/m8d2payload.qrx" << 'Q'
+enum Value {
+    Num(i64),
+    Text(*u8),
+    None
+}
+
+fn main() -> i32 {
+    Value a = Value.Num(42)
+    Value b = Value.Text("hi")
+    Value c = Value.None
+    match (a) {
+        Value.Num(v): { println v }
+        Value.Text(s): { println s }
+        Value.None: { println 0 }
+        _: { println 9 }
+    }
+    match (b) {
+        Value.Num(v): { println v }
+        Value.Text(s): { println s }
+        Value.None: { println 0 }
+        _: { println 9 }
+    }
+    match (c) {
+        Value.Num(v): { println v }
+        Value.Text(s): { println s }
+        Value.None: { println 0 }
+        _: { println 9 }
+    }
+    return 0
+}
+Q
+m8d2payload_out="$($QORXC run "$tmpdir/m8d2payload.qrx" 2>&1)"
+assert_eq "enum payload + match binding" "$(printf '42\nhi\n0')" "$m8d2payload_out"
+pass "enum payload match"
+
+cat > "$tmpdir/m8d2map.qrx" << 'Q'
+#using <map> as m
+#using <string> as st
+
+fn main() -> i32 {
+    m.StrMapI64 mp = m.sm_new()
+    mp = m.sm_set(mp, "foo", 10)
+    mp = m.sm_set(mp, "bar", 20)
+    mp = m.sm_set(mp, "foo", 30)
+    bool ok = false
+    i64 v = m.sm_get(mp, "foo", &ok)
+    println v
+    println ok
+    bool ok2 = false
+    m.sm_get(mp, "baz", &ok2)
+    println ok2
+    println m.sm_len(mp)
+    println st.starts_with("hello.qrx", "hello")
+    println st.ends_with("hello.qrx", ".qrx")
+    println st.contains_byte("hello.qrx", 46)
+    [32]u8 out
+    st.str_copy(&out[0], "hello", 32)
+    st.append(&out[0], " world", 32)
+    println &out[0]
+    bool pok = false
+    println st.parse_i64("-42", &pok)
+    println pok
+    [32]u8 t
+    st.trim("  hi  ", &t[0], 32)
+    println &t[0]
+    m.sm_free(mp)
+    return 0
+}
+Q
+m8d2map_out="$($QORXC run "$tmpdir/m8d2map.qrx" 2>&1)"
+assert_eq "strmap + string api" "$(printf '30\ntrue\nfalse\n2\ntrue\ntrue\ntrue\nhello world\n-42\ntrue\nhi')" "$m8d2map_out"
+pass "strmap + richer string api"
 
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then

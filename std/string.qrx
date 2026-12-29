@@ -31,3 +31,119 @@ fn str_copy(*u8 dst, *u8 src, i64 cap) -> i64 {
     *end = 0
     return n
 }
+
+// Compare first `n` bytes.
+fn equals_n(*u8 a, *u8 b, i64 n) -> bool {
+    i64 i = 0
+    while (i < n) {
+        *u8 pa = (a as i64 + i) as *u8
+        *u8 pb = (b as i64 + i) as *u8
+        if (*pa != *pb) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn starts_with(*u8 s, *u8 prefix) -> bool {
+    i64 ns = str_length(s)
+    i64 np = str_length(prefix)
+    if (np > ns) { return false }
+    return equals_n(s, prefix, np)
+}
+
+fn ends_with(*u8 s, *u8 suffix) -> bool {
+    i64 ns = str_length(s)
+    i64 nf = str_length(suffix)
+    if (nf > ns) { return false }
+    *u8 tail = (s as i64 + (ns - nf)) as *u8
+    return equals_n(tail, suffix, nf)
+}
+
+fn find_byte(*u8 s, u8 needle) -> i64 {
+    i64 n = str_length(s)
+    i64 i = 0
+    while (i < n) {
+        *u8 p = (s as i64 + i) as *u8
+        if (*p == needle) {
+            return i
+        }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn contains_byte(*u8 s, u8 needle) -> bool {
+    return find_byte(s, needle) >= 0
+}
+
+// Copy bytes and NUL-terminate. Returns bytes copied or -1.
+fn copy_n(*u8 dst, *u8 src, i64 n, i64 cap) -> i64 {
+    if (cap <= 0) { return 0 - 1 }
+    i64 m = n
+    if (m >= cap) { m = cap - 1 }
+    if (m < 0) { m = 0 }
+    if (m > 0) { memcpy(dst, src, m as u64) }
+    *u8 end = (dst as i64 + m) as *u8
+    *end = 0
+    return m
+}
+
+// Append src to dst (dst must already be NUL-terminated). Returns new length or -1.
+fn append(*u8 dst, *u8 src, i64 cap) -> i64 {
+    i64 dl = str_length(dst)
+    i64 sl = str_length(src)
+    if (dl + sl >= cap) { return 0 - 1 }
+    *u8 out = (dst as i64 + dl) as *u8
+    memcpy(out, src, sl as u64)
+    *u8 end = (dst as i64 + dl + sl) as *u8
+    *end = 0
+    return dl + sl
+}
+
+fn is_space(u8 c) -> bool {
+    return c == 32 || c == 9 || c == 10 || c == 13
+}
+
+// Trim ASCII whitespace on both ends into out. Returns new length or -1.
+fn trim(*u8 s, *u8 out, i64 cap) -> i64 {
+    i64 n = str_length(s)
+    i64 start = 0
+    while (start < n) {
+        *u8 p = (s as i64 + start) as *u8
+        if (is_space(*p)) { start = start + 1 } else { break }
+    }
+    i64 endi = n
+    while (endi > start) {
+        *u8 p = (s as i64 + endi - 1) as *u8
+        if (is_space(*p)) { endi = endi - 1 } else { break }
+    }
+    return copy_n(out, (s as i64 + start) as *u8, endi - start, cap)
+}
+
+// Parse signed i64 from decimal string. Returns parsed value; sets *ok to true/false.
+fn parse_i64(*u8 s, *bool ok) -> i64 {
+    *ok = false
+    i64 n = str_length(s)
+    i64 i = 0
+    i64 sign = 1
+    if (n == 0) { return 0 }
+    *u8 p0 = s
+    if (*p0 == 45) { sign = 0 - 1; i = 1 }
+    if (*p0 == 43) { i = 1 }
+    if (i >= n) { return 0 }
+    i64 v = 0
+    bool any = false
+    while (i < n) {
+        *u8 p = (s as i64 + i) as *u8
+        u8 c = *p
+        if (c < 48 || c > 57) { return 0 }
+        v = v * 10 + ((c as i64) - 48)
+        any = true
+        i = i + 1
+    }
+    if (!any) { return 0 }
+    *ok = true
+    return v * sign
+}

@@ -31,6 +31,7 @@ For the original design direction, see [PRD.md](../PRD.md).
 - [FS / String / Env / Path / Buffer std (M8d1 foundations)](#fs--string--env--path--buffer-std-m8d1-foundations)
 - [Freestanding / Kernel (M5 bootstrap)](#freestanding--kernel-m5-bootstrap)
 - [Enums and Match (M8d2 bootstrap)](#enums-and-match-m8d2-bootstrap)
+- [Vec and StrMap std (M8d2 bootstrap)](#vec-and-strmap-std-m8d2-bootstrap)
 - [Inline Assembly and Atomics (M5 bootstrap)](#inline-assembly-and-atomics-m5-bootstrap)
 - [Not Yet Implemented / Partial](#not-yet-implemented--partial)
 
@@ -499,18 +500,54 @@ Bootstrap APIs:
 ```qorx
 enum Color { Red, Green, Blue }
 
+enum Value {
+    Num(i64),
+    Text(*u8),
+    None
+}
+
 fn main() -> i32 {
     Color c = Color.Blue
     match (c) {
         Color.Red => { println "red" }
-        Color.Green => { println "green" }
         _ => { println "other" }
+    }
+
+    Value v = Value.Num(42)
+    match (v) {
+        Value.Num(n): { println n }
+        Value.Text(s): { println s }
+        Value.None: { println 0 }
+        _: { }
     }
     return 0
 }
 ```
 
-Current support: C-like enums (i32 variants), `match` statement with integer/enum variant patterns and `_` wildcard, `sizeof(T)` / `alignof(T)`.
+Current support: C-like enums (i32 variants, optional explicit values), payload variants (`Variant(Type)`, constructor `Enum.Variant(x)`), `match` statement with integer/enum patterns, payload binding (`Variant(x)`), and `_` wildcard, `sizeof(T)` / `alignof(T)`.
+
+## Vec and StrMap std (M8d2 bootstrap)
+
+```qorx
+#using <vec> as vec
+#using <map> as m
+
+fn main() -> i32 {
+    vec.Vec<i32> v = vec.vec_new<i32>()
+    vec.vec_push<i32>(&v, 10)
+    println vec.vec_get<i32>(&v, 0)
+    vec.vec_free<i32>(&v)
+
+    m.StrMapI64 mp = m.sm_new()
+    mp = m.sm_set(mp, "foo", 42)
+    bool ok = false
+    println m.sm_get(mp, "foo", &ok)
+    m.sm_free(mp)
+    return 0
+}
+```
+
+`std/string` also includes bootstrap helpers like `starts_with`, `ends_with`, `find_byte`, `contains_byte`, `copy_n`, `append`, `trim`, and `parse_i64`.
 
 
 These are small C-interop wrappers intended as foundations for future self-hosting work.

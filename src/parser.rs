@@ -117,7 +117,7 @@ impl Expr {
 #[derive(Debug, Clone)]
 pub enum MatchPattern {
     Int(i128, Span),
-    EnumVariant(String, String, Span),
+    EnumVariant(String, String, Option<String>, Span), // enum, variant, optional binding
     Wildcard(Span),
 }
 #[derive(Debug, Clone)]
@@ -156,7 +156,7 @@ pub struct StructDef { pub name: String, pub type_params: Vec<String>, pub field
 #[derive(Debug, Clone)]
 pub struct ExternFunc { pub name: String, pub params: Vec<Param>, pub ret: Type, pub span: Span }
 #[derive(Debug, Clone)]
-pub struct EnumVariant { pub name: String, pub value: i64, pub span: Span }
+pub struct EnumVariant { pub name: String, pub value: i64, pub payload: Option<Type>, pub span: Span }
 #[derive(Debug, Clone)]
 pub struct EnumDef { pub name: String, pub variants: Vec<EnumVariant>, pub span: Span }
 #[derive(Debug, Clone)]
@@ -485,11 +485,21 @@ impl Parser {
                             if *self.peek()==Tok::Dot {
                                 self.next();
                                 let (v,vs)=self.ident()?;
-                                MatchPattern::EnumVariant(name, v, Span{start:t.span.start,end:vs.end})
+                                let mut bind = None;
+                                let mut end = vs.end;
+                                if *self.peek()==Tok::LParen {
+                                    self.next();
+                                    let (bname,bspan)=self.ident()?;
+                                    bind = Some(bname);
+                                    let close=self.expect(Tok::RParen, "`)`")?;
+                                    end = close.span.end;
+                                    let _ = bspan;
+                                }
+                                MatchPattern::EnumVariant(name, v, bind, Span{start:t.span.start,end})
                             } else if name=="_" {
                                 MatchPattern::Wildcard(t.span)
                             } else {
-                                return Err(Diag::new("E010", format!("expected enum variant pattern like `Enum.Variant` or `_` (got `{}`)", name), t.span).with_help("use `EnumName.Variant`, an integer literal, or `_`"));
+                                return Err(Diag::new("E010", format!("expected enum variant pattern like `Enum.Variant` or `_` (got `{}`)", name), t.span).with_help("use `EnumName.Variant`, `Enum.Variant(x)`, an integer literal, or `_`"));
                             }
                         }
                         _ => return Err(Diag::new("E010","expected match pattern", self.peek_span()))
@@ -844,7 +854,12 @@ impl Parser {
             if *self.peek()==Tok::RBrace { break; }
             let (vname,vspan)=self.ident()?;
             let mut value = next_val;
-            if self.eat(&Tok::Assign) {
+            let mut payload = None;
+            if self.eat(&Tok::LParen) {
+                let ty = self.parse_type()?;
+                self.expect(Tok::RParen, "`)`")?;
+                payload = Some(ty);
+            } else if self.eat(&Tok::Assign) {
                 let t=self.next();
                 match t.tok {
                     Tok::Int(n)=> value = n as i64,
@@ -855,7 +870,7 @@ impl Parser {
                     _=> return Err(Diag::new("E010","expected integer enum value", t.span))
                 }
             }
-            variants.push(EnumVariant{name:vname,value,span:vspan});
+            variants.push(EnumVariant{name:vname,value,payload,span:vspan});
             next_val = value + 1;
             if !self.eat(&Tok::Comma) { /* allow newline */ }
             self.skip_newlines();
