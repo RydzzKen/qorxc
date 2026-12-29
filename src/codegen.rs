@@ -57,7 +57,7 @@ impl StructInfo {
 }
 
 #[derive(Clone)]
-struct EnumInfo { variants: HashMap<String,(i64, Option<Type>)>, has_payload: bool }
+struct EnumInfo { variants: HashMap<String,(i64, Option<Type>)>, has_payload: bool, max_payload_size: usize, max_payload_align: usize }
 
 #[derive(Default)]
 struct Gen {
@@ -97,36 +97,25 @@ impl Gen {
         Ok(self.enum_variant_info(enum_name,variant,span)?.0)
     }
     fn enum_llvm_name(&self, name:&str)->String{ format!("%enum.{}", name.replace('.', "_")) }
-    fn enum_payload_slot_ty() -> Type { Type::I64 }
-    fn enum_payload_slot_llvm() -> &'static str { "i64" }
-    fn pack_payload_to_i64(&mut self, ty:&Type, val:&str) -> String {
-        let r=self.fresh("%t");
-        match ty {
-            Type::Ptr(_) | Type::Str | Type::Array(_,_) | Type::Slice(_) => { self.line(format!("{} = ptrtoint ptr {} to i64", r, val)); r }
-            Type::Bool => { self.line(format!("{} = zext i1 {} to i64", r, val)); r }
-            Type::I64|Type::U64|Type::Usize|Type::Isize => { self.line(format!("{} = add i64 0, {}", r, val)); r }
-            Type::I32 => { self.line(format!("{} = sext i32 {} to i64", r, val)); r }
-            Type::U32 => { self.line(format!("{} = zext i32 {} to i64", r, val)); r }
-            Type::I16 => { self.line(format!("{} = sext i16 {} to i64", r, val)); r }
-            Type::U16 => { self.line(format!("{} = zext i16 {} to i64", r, val)); r }
-            Type::I8 => { self.line(format!("{} = sext i8 {} to i64", r, val)); r }
-            Type::U8 => { self.line(format!("{} = zext i8 {} to i64", r, val)); r }
-            Type::Struct(name) if self.is_enum(name) && !self.enum_has_payload(name) => { self.line(format!("{} = sext i32 {} to i64", r, val)); r }
-            _ => { self.line(format!("{} = ptrtoint ptr {} to i64", r, val)); r } // fallback: pointer-like
-        }
+    fn store_payload_into_enum(&mut self, enum_name:&str, agg:&str, payload_ty:&Type, payload_val:&str) -> String {
+        // agg is {i32, [N x i8]} value; store payload into field 1
+        let ety = self.enum_llvm_type(enum_name);
+        let tmp = self.fresh("%v"); self.line(format!("{} = alloca {}", tmp, ety));
+        self.line(format!("store {} {}, ptr {}", ety, agg, tmp));
+        let slot = self.fresh("%t"); self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 1", slot, ety, tmp));
+        let pty = self.abi_type(payload_ty);
+        self.line(format!("store {} {}, ptr {}", pty, payload_val, slot));
+        let out = self.fresh("%t"); self.line(format!("{} = load {}, ptr {}", out, ety, tmp));
+        out
     }
-    fn unpack_payload_from_i64(&mut self, ty:&Type, val:&str) -> String {
-        let r=self.fresh("%t");
-        match ty {
-            Type::Ptr(_) | Type::Str | Type::Array(_,_) | Type::Slice(_) => { self.line(format!("{} = inttoptr i64 {} to ptr", r, val)); r }
-            Type::Bool => { self.line(format!("{} = trunc i64 {} to i1", r, val)); r }
-            Type::I64|Type::U64|Type::Usize|Type::Isize => { self.line(format!("{} = add i64 0, {}", r, val)); r }
-            Type::I32|Type::U32 => { self.line(format!("{} = trunc i64 {} to i32", r, val)); r }
-            Type::I16|Type::U16 => { self.line(format!("{} = trunc i64 {} to i16", r, val)); r }
-            Type::I8|Type::U8 => { self.line(format!("{} = trunc i64 {} to i8", r, val)); r }
-            Type::Struct(name) if self.is_enum(name) && !self.enum_has_payload(name) => { self.line(format!("{} = trunc i64 {} to i32", r, val)); r }
-            _ => { self.line(format!("{} = inttoptr i64 {} to ptr", r, val)); r }
-        }
+    fn load_payload_from_enum(&mut self, enum_name:&str, agg_val:&str, payload_ty:&Type) -> String {
+        let ety = self.enum_llvm_type(enum_name);
+        let tmp = self.fresh("%v"); self.line(format!("{} = alloca {}", tmp, ety));
+        self.line(format!("store {} {}, ptr {}", ety, agg_val, tmp));
+        let slot = self.fresh("%t"); self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 1", slot, ety, tmp));
+        let pty = self.abi_type(payload_ty);
+        let out = self.fresh("%t"); self.line(format!("{} = load {}, ptr {}", out, pty, slot));
+        out
     }
     fn normalize_type_name(&self, ty:&Type)->Type{
         match ty {
@@ -218,8 +207,15 @@ impl Gen {
             _=>type_mangle(ty),
         }
     }
-    fn enum_llvm_type(&self, _name:&str)->String{
-        "{ i32, i64 }".into()
+    fn enum_llvm_type(&self, name:&str)->String{
+        let (sz, _al) = self.enum_payload_layout(name);
+        if sz == 0 { "{ i32 }".into() } else { format!("{{ i32, [{} x i8] }}", sz) }
+    }
+    fn enum_payload_layout(&self, name:&str)->(usize,usize){
+        if let Some(e)=self.enum_infos.get(name) {
+            if e.has_payload { return (e.max_payload_size.max(1), e.max_payload_align.max(4)); }
+        }
+        (0,4)
     }
     fn llvm_for_alloca(&self, ty:&Type)->String{
         match ty {
@@ -628,8 +624,12 @@ impl Gen {
                         if self.enum_has_payload(name) {
                             let ety = Type::Struct(name.clone());
                             let agg0 = self.fresh("%t"); self.line(format!("{} = insertvalue {} undef, i32 {}, 0", agg0, self.enum_llvm_type(name), v));
-                            let agg1 = self.fresh("%t"); self.line(format!("{} = insertvalue {} {}, i64 0, 1", agg1, self.enum_llvm_type(name), agg0));
-                            return Ok((ety, agg1));
+                            // zero payload bytes by leaving undef then storing nothing; initialize via alloca+store
+                            let ety_ll = self.enum_llvm_type(name);
+                            let tmp = self.fresh("%v"); self.line(format!("{} = alloca {}", tmp, ety_ll));
+                            self.line(format!("store {} {}, ptr {}", ety_ll, agg0, tmp));
+                            let out = self.fresh("%t"); self.line(format!("{} = load {}, ptr {}", out, ety_ll, tmp));
+                            return Ok((ety, out));
                         }
                         let out=self.int_literal(v as i128, &Type::I32, *span)?;
                         if let Some(want)=&hint { if !Self::types_compat(want,&Type::I32) { return Err(Self::mismatch(want,"`i32`",*span)); } return Ok((want.clone(),out)); }
@@ -704,7 +704,18 @@ impl Gen {
             }
             Type::Array(n,inner)=>Ok(n * self.sizeof_type(inner,span)?),
             Type::Struct(name)=>{
-                if self.is_enum(name) { return Ok(if self.enum_has_payload(name) { 16 } else { 4 }); }
+                if self.is_enum(name) {
+                    if !self.enum_has_payload(name) { return Ok(4); }
+                    let (psz,pal)=self.enum_payload_layout(name);
+                    // struct {i32, [psz x i8]} with alignment pal (>=4)
+                    let mut off=4usize;
+                    let a=pal.max(1);
+                    off = ((off + a - 1) / a) * a;
+                    off += psz;
+                    let total_align = 4usize.max(pal);
+                    off = ((off + total_align - 1) / total_align) * total_align;
+                    return Ok(off);
+                }
                 let si=self.structs.get(name).cloned().ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", name), span))?;
                 let mut off=0usize;
                 for (_,fty) in &si.fields {
@@ -733,7 +744,11 @@ impl Gen {
             Type::Err(_)=>Ok(8),
             Type::Array(_,inner)=>self.alignof_type(inner,span),
             Type::Struct(name)=>{
-                if self.is_enum(name) { return Ok(if self.enum_has_payload(name) { 8 } else { 4 }); }
+                if self.is_enum(name) {
+                    if !self.enum_has_payload(name) { return Ok(4); }
+                    let (_psz,pal)=self.enum_payload_layout(name);
+                    return Ok(4usize.max(pal));
+                }
                 let si=self.structs.get(name).cloned().ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", name), span))?;
                 let mut a=1usize;
                 for (_,fty) in &si.fields { a=a.max(self.alignof_type(fty,span)?); }
@@ -829,10 +844,9 @@ impl Gen {
                 if let Some(pty)=payload_ty {
                     if args.len()!=1 { return Err(Diag::new("E102", format!("enum variant `{}.{}` expects 1 payload argument", en, variant), span)); }
                     let v=self.value(&args[0], &pty)?;
-                    let packed=self.pack_payload_to_i64(&pty, &v);
                     let ety=Type::Struct(en.to_string());
                     let agg0=self.fresh("%t"); self.line(format!("{} = insertvalue {} undef, i32 {}, 0", agg0, self.enum_llvm_type(en), tag));
-                    let agg1=self.fresh("%t"); self.line(format!("{} = insertvalue {} {}, i64 {}, 1", agg1, self.enum_llvm_type(en), agg0, packed));
+                    let agg1=self.store_payload_into_enum(en, &agg0, &pty, &v);
                     return Ok((ety, agg1));
                 } else {
                     return Err(Diag::new("E102", format!("enum variant `{}.{}` has no payload", en, variant), span)
@@ -1430,8 +1444,7 @@ impl Gen {
                                 self.push_scope();
                                 if let Some(bname)=bind {
                                     let pty = pty.ok_or_else(|| Diag::new("E102", format!("variant `{}.{}` has no payload to bind", en, variant), *pspan))?;
-                                    let raw=self.fresh("%t"); self.line(format!("{} = extractvalue {} {}, 1", raw, self.enum_llvm_type(en), val));
-                                    let cast=self.unpack_payload_from_i64(&pty, &raw);
+                                    let cast=self.load_payload_from_enum(en, &val, &pty);
                                     let ptr=self.alloca(&pty); self.store(&pty,&cast,&ptr); self.define(bname.clone(), pty, ptr, *pspan)?;
                                 }
                                 for st in &arm.body { if self.terminated { break; } self.emit_stmt(st)?; }
@@ -1492,20 +1505,11 @@ pub fn generate(prog:&Program, triple:&str, freestanding: bool)->Result<String,D
     g.freestanding = freestanding;
     g.uses = prog.uses.clone();
     g.structs.insert("Error".into(), StructInfo{ name:"Error".into(), fields:vec![("code".into(), Type::I32), ("message".into(), Type::Str)] });
+    // register enum names first (so type resolution can recognize them)
     for en in &prog.enums {
         if g.enums.contains_key(&en.name) || g.structs.contains_key(&en.name) {
             return Err(Diag::new("E106", format!("enum `{}` already exists", en.name), en.span));
         }
-        let mut variants = HashMap::new();
-        let mut has_payload = false;
-        for v in &en.variants {
-            if variants.contains_key(&v.name) {
-                return Err(Diag::new("E106", format!("duplicate enum variant `{}.{}`", en.name, v.name), v.span));
-            }
-            let pty = if let Some(t)=&v.payload { has_payload=true; Some(g.resolve_type(t)?) } else { None };
-            variants.insert(v.name.clone(), (v.value, pty));
-        }
-        g.enum_infos.insert(en.name.clone(), EnumInfo{variants, has_payload});
         g.enums.insert(en.name.clone(), en.clone());
     }
     let mut concrete_structs=Vec::new();
@@ -1529,6 +1533,30 @@ pub fn generate(prog:&Program, triple:&str, freestanding: bool)->Result<String,D
             return Err(Diag::new("E106", format!("struct `{}` already exists", s.name), s.span));
         }
         g.structs.insert(s.name.clone(), StructInfo{ name:s.name.clone(), fields });
+    }
+    // finalize enum infos (payload types may reference structs)
+    for en in &prog.enums {
+        let mut variants = HashMap::new();
+        let mut has_payload = false;
+        let mut max_payload_size: usize = 0;
+        let mut max_payload_align: usize = 1;
+        for v in &en.variants {
+            if variants.contains_key(&v.name) {
+                return Err(Diag::new("E106", format!("duplicate enum variant `{}.{}`", en.name, v.name), v.span));
+            }
+            let pty = if let Some(t)=&v.payload {
+                has_payload=true;
+                let rt=g.resolve_type(t)?;
+                let sz=g.sizeof_type(&rt, v.span)?;
+                let al=g.alignof_type(&rt, v.span)?;
+                max_payload_size = max_payload_size.max(sz);
+                max_payload_align = max_payload_align.max(al);
+                Some(rt)
+            } else { None };
+            variants.insert(v.name.clone(), (v.value, pty));
+        }
+        if max_payload_size == 0 { max_payload_size = 0; max_payload_align = 1; }
+        g.enum_infos.insert(en.name.clone(), EnumInfo{variants, has_payload, max_payload_size, max_payload_align});
     }
     let mut concrete_funcs=Vec::new();
     for e in &prog.externs {

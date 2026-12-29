@@ -547,7 +547,7 @@ fn main() -> i32 {
 }
 ```
 
-`std/string` also includes bootstrap helpers like `starts_with`, `ends_with`, `find_byte`, `contains_byte`, `copy_n`, `append`, `trim`, and `parse_i64`.
+`std/string` also includes bootstrap helpers like `starts_with`, `ends_with`, `find_byte`, `contains_byte`, `contains`, `last_index_of_byte`, `copy_n`, `append`, `trim`, and `parse_i64`.
 
 
 These are small C-interop wrappers intended as foundations for future self-hosting work.

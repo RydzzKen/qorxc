@@ -1044,6 +1044,32 @@ m8d2payload_out="$($QORXC run "$tmpdir/m8d2payload.qrx" 2>&1)"
 assert_eq "enum payload + match binding" "$(printf '42\nhi\n0')" "$m8d2payload_out"
 pass "enum payload match"
 
+cat > "$tmpdir/m8d2payload_struct.qrx" << 'Q'
+struct Pair { i64 a
+    i64 b
+}
+enum V { P(Pair), N(i64) }
+fn main() -> i32 {
+    Pair p = Pair { a: 7, b: 8 }
+    V v = V.P(p)
+    V n = V.N(9)
+    match (v) {
+        V.P(x): { println x.a; println x.b }
+        V.N(x): { println x }
+        _: { println 0 }
+    }
+    match (n) {
+        V.P(x): { println x.a }
+        V.N(x): { println x }
+        _: { println 0 }
+    }
+    return 0
+}
+Q
+m8d2payload_struct_out="$($QORXC run "$tmpdir/m8d2payload_struct.qrx" 2>&1)"
+assert_eq "enum payload struct" "$(printf '7\n8\n9')" "$m8d2payload_struct_out"
+pass "enum payload struct"
+
 cat > "$tmpdir/m8d2map.qrx" << 'Q'
 #using <map> as m
 #using <string> as st

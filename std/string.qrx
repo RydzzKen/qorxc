@@ -147,3 +147,28 @@ fn parse_i64(*u8 s, *bool ok) -> i64 {
     *ok = true
     return v * sign
 }
+
+fn last_index_of_byte(*u8 s, u8 needle) -> i64 {
+    i64 n = str_length(s)
+    i64 i = n - 1
+    while (i >= 0) {
+        *u8 p = (s as i64 + i) as *u8
+        if (*p == needle) { return i }
+        i = i - 1
+    }
+    return 0 - 1
+}
+
+fn contains(*u8 haystack, *u8 needle) -> bool {
+    i64 nh = str_length(haystack)
+    i64 nn = str_length(needle)
+    if (nn == 0) { return true }
+    if (nn > nh) { return false }
+    i64 i = 0
+    while (i <= nh - nn) {
+        *u8 p = (haystack as i64 + i) as *u8
+        if (equals_n(p, needle, nn)) { return true }
+        i = i + 1
+    }
+    return false
+}
