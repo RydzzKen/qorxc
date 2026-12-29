@@ -1140,12 +1140,15 @@ cat > "$tmpdir/hs_hello.qrx" << 'Q'
 extern "C" {
     fn strlen(*u8 s) -> i64
     fn puts(*u8 s) -> i64
+    fn malloc(i64 n) -> i64
 }
 
 struct Pair {
     i64 a
     i64 b
 }
+
+let g = 3
 
 fn add(i64 a, i64 b) -> i64 {
     return a + b
@@ -1183,13 +1186,60 @@ fn main() -> i32 {
     println sum_pair(p)
     p.a = p.a + 1
     println p.a
+    let buf = malloc(16)
+    store8(buf, 0, 65)
+    store8(buf, 1, 66)
+    println load8(buf, 0)
+    println load8(buf, 1)
+    g = g + 4
+    println g
+    let px = &g
+    println *px
     return 0
 }
 Q
 env QORX_SELFHOST_INPUT="$tmpdir/hs_hello.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_test.log 2>&1
 hs_out="$($tmpdir/hs_out 2>&1)"
-assert_eq "selfhost compiler subset" "$(printf 'hello from qorx selfhost compiler\n42\n40\n10\n8\nok\nextern-ok\n5\n42\n8')" "$hs_out"
+assert_eq "selfhost compiler subset" "$(printf 'hello from qorx selfhost compiler\n42\n40\n10\n8\nok\nextern-ok\n5\n42\n8\n65\n66\n7\n7')" "$hs_out"
 pass "selfhost compiler subset"
+
+# M8d4-F: compile a small compiler-like subset program end-to-end
+cat > "$tmpdir/hs_mini.qrx" << 'Q'
+extern "C" {
+    fn strlen(*u8 s) -> i64
+    fn puts(*u8 s) -> i64
+}
+
+fn is_digit(i64 c) -> i64 {
+    if (c >= 48) {
+        if (c <= 57) { return 1 }
+    }
+    return 0
+}
+
+fn count_digits(*u8 s) -> i64 {
+    let i = 0
+    let n = 0
+    let len = strlen(s)
+    while (i < len) {
+        let c = load8(s, i)
+        if (is_digit(c) == 1) { n = n + 1 }
+        i = i + 1
+    }
+    return n
+}
+
+fn main() -> i32 {
+    let s = "a1b2c3d4"
+    puts(s)
+    println count_digits(s)
+    return 0
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_mini.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_mini_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_mini.log 2>&1
+hs_mini_out="$($tmpdir/hs_mini_out 2>&1)"
+assert_eq "selfhost compiler subset mini-lexer" "$(printf 'a1b2c3d4\n4')" "$hs_mini_out"
+pass "selfhost compiler subset mini-lexer"
 
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
