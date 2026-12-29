@@ -15,7 +15,7 @@ fn is_alpha(u8 c) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
 fn is_digit(u8 c) -> bool { return c >= 48 && c <= 57 }
 fn is_alnum(u8 c) -> bool { return is_alpha(c) || is_digit(c) }
 
-enum K { Eof, Ident, Int, Str, LParen, RParen, LBrace, RBrace, Comma, Colon, Dot, Eq, EqEq, Bang, BangEq, Lt, Gt, LtEq, GtEq, Plus, Minus, Star, Slash, Amp, AmpAmp, PipePipe, Arrow, Hash, Newline, Other }
+enum K { Eof, Ident, Int, Str, LParen, RParen, LBrace, RBrace, LBrack, RBrack, Comma, Colon, Semi, Dot, Eq, EqEq, Bang, BangEq, Lt, Gt, LtEq, GtEq, Plus, Minus, Star, Slash, Amp, AmpAmp, PipePipe, Arrow, Hash, Newline, Other }
 
 struct P {
     *u8 src
@@ -40,27 +40,30 @@ fn k_id(K k) -> i32 {
     if (k == K.RParen) { return 5 }
     if (k == K.LBrace) { return 6 }
     if (k == K.RBrace) { return 7 }
+    if (k == K.LBrack) { return 30 }
+    if (k == K.RBrack) { return 31 }
     if (k == K.Comma) { return 8 }
     if (k == K.Colon) { return 9 }
-    if (k == K.Dot) { return 10 }
-    if (k == K.Eq) { return 11 }
-    if (k == K.EqEq) { return 12 }
-    if (k == K.Bang) { return 13 }
-    if (k == K.BangEq) { return 14 }
-    if (k == K.Lt) { return 15 }
-    if (k == K.Gt) { return 16 }
-    if (k == K.LtEq) { return 17 }
-    if (k == K.GtEq) { return 18 }
-    if (k == K.Plus) { return 19 }
-    if (k == K.Minus) { return 20 }
-    if (k == K.Star) { return 21 }
-    if (k == K.Slash) { return 22 }
-    if (k == K.Amp) { return 23 }
-    if (k == K.AmpAmp) { return 24 }
-    if (k == K.PipePipe) { return 25 }
-    if (k == K.Arrow) { return 26 }
-    if (k == K.Hash) { return 27 }
-    if (k == K.Newline) { return 28 }
+    if (k == K.Semi) { return 10 }
+    if (k == K.Dot) { return 11 }
+    if (k == K.Eq) { return 12 }
+    if (k == K.EqEq) { return 13 }
+    if (k == K.Bang) { return 14 }
+    if (k == K.BangEq) { return 15 }
+    if (k == K.Lt) { return 16 }
+    if (k == K.Gt) { return 17 }
+    if (k == K.LtEq) { return 18 }
+    if (k == K.GtEq) { return 19 }
+    if (k == K.Plus) { return 20 }
+    if (k == K.Minus) { return 21 }
+    if (k == K.Star) { return 22 }
+    if (k == K.Slash) { return 23 }
+    if (k == K.Amp) { return 24 }
+    if (k == K.AmpAmp) { return 25 }
+    if (k == K.PipePipe) { return 26 }
+    if (k == K.Arrow) { return 27 }
+    if (k == K.Hash) { return 28 }
+    if (k == K.Newline) { return 29 }
     return 99
 }
 
@@ -143,7 +146,10 @@ fn next_tok(*P p) {
     if (c == 41) { adv(p); set_tok(p, K.RParen, text, 1, line, col); return }
     if (c == 123) { adv(p); set_tok(p, K.LBrace, text, 1, line, col); return }
     if (c == 125) { adv(p); set_tok(p, K.RBrace, text, 1, line, col); return }
+    if (c == 91) { adv(p); set_tok(p, K.LBrack, text, 1, line, col); return }
+    if (c == 93) { adv(p); set_tok(p, K.RBrack, text, 1, line, col); return }
     if (c == 44) { adv(p); set_tok(p, K.Comma, text, 1, line, col); return }
+    if (c == 59) { adv(p); set_tok(p, K.Semi, text, 1, line, col); return }
     if (c == 58) { adv(p); set_tok(p, K.Colon, text, 1, line, col); return }
     if (c == 46) { adv(p); set_tok(p, K.Dot, text, 1, line, col); return }
     if (c == 43) { adv(p); set_tok(p, K.Plus, text, 1, line, col); return }
@@ -183,12 +189,19 @@ fn parse_expr(*P p) {
     if (is_k(p, K.Int) || is_k(p, K.Str) || is_k(p, K.Ident)) {
         emit(p, "expr")
         next_tok(p)
-        while (is_k(p, K.Dot) || is_k(p, K.Arrow)) { next_tok(p); if (is_k(p, K.Ident)) { emit(p, "field"); next_tok(p) } else { break } }
-        if (is_k(p, K.LParen)) {
-            next_tok(p)
-            if (!is_k(p, K.RParen)) { parse_expr(p); while (eat(p, K.Comma)) { parse_expr(p) } }
-            eat(p, K.RParen)
-            println "call"
+        while (is_k(p, K.Dot) || is_k(p, K.Arrow) || is_k(p, K.LParen) || is_k(p, K.LBrack)) {
+            if (is_k(p, K.Dot) || is_k(p, K.Arrow)) { next_tok(p); if (is_k(p, K.Ident)) { emit(p, "field"); next_tok(p) } else { break } }
+            else if (is_k(p, K.LParen)) {
+                next_tok(p)
+                if (!is_k(p, K.RParen)) { parse_expr(p); while (eat(p, K.Comma)) { parse_expr(p) } }
+                eat(p, K.RParen)
+                println "call"
+            } else if (is_k(p, K.LBrack)) {
+                next_tok(p)
+                parse_expr(p)
+                eat(p, K.RBrack)
+                println "index"
+            }
         }
         if (is_k(p, K.LBrace)) {
             // struct literal
@@ -221,7 +234,11 @@ fn parse_block(*P p) {
     if (!eat(p, K.LBrace)) { err(p, "expected {{"); return }
     println "block {{"
     skip_nl(p)
-    while (!is_k(p, K.RBrace) && !is_k(p, K.Eof)) { parse_stmt(p); skip_nl(p) }
+    while (!is_k(p, K.RBrace) && !is_k(p, K.Eof)) {
+        parse_stmt(p)
+        while (eat(p, K.Semi)) { }
+        skip_nl(p)
+    }
     eat(p, K.RBrace)
     println "}}"
 }
@@ -258,9 +275,55 @@ fn parse_top(*P p) {
         err(p, "bad directive"); return
     }
     if (is_ident(p, "fn")) { next_tok(p); emit(p, "fn"); if (is_k(p, K.Ident)) { next_tok(p) }; if (eat(p, K.LParen)) { while (!is_k(p, K.RParen) && !is_k(p, K.Eof)) { if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "param"); next_tok(p) }; if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p) }; eat(p, K.Comma) }; eat(p, K.RParen) }; if (is_k(p, K.Arrow)) { next_tok(p); if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "ret"); next_tok(p) } }; parse_block(p); return }
-    if (is_ident(p, "struct")) { next_tok(p); emit(p, "struct"); if (is_k(p, K.Ident)) { next_tok(p) }; if (eat(p, K.LBrace)) { skip_nl(p); while (!is_k(p, K.RBrace) && !is_k(p, K.Eof)) { if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "field"); next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p) }; skip_nl(p) }; eat(p, K.RBrace) }; return }
-    if (is_ident(p, "enum")) { next_tok(p); emit(p, "enum"); if (is_k(p, K.Ident)) { next_tok(p) }; if (eat(p, K.LBrace)) { skip_nl(p); while (!is_k(p, K.RBrace) && !is_k(p, K.Eof)) { if (is_k(p, K.Ident)) { emit(p, "variant"); next_tok(p) }; if (eat(p, K.LParen)) { if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "payload"); next_tok(p) }; eat(p, K.RParen) }; eat(p, K.Comma); skip_nl(p) }; eat(p, K.RBrace) }; return }
-    if (is_ident(p, "extern")) { println "extern"; next_tok(p); if (is_k(p, K.Str)) { next_tok(p) }; if (eat(p, K.LBrace)) { skip_nl(p); while (!is_k(p, K.RBrace) && !is_k(p, K.Eof)) { if (is_ident(p, "fn")) { next_tok(p); emit(p, "extern_fn"); if (is_k(p, K.Ident)) { next_tok(p) }; if (eat(p, K.LParen)) { while (!is_k(p, K.RParen) && !is_k(p, K.Eof)) { if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "param"); next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p) }; eat(p, K.Comma) }; eat(p, K.RParen) }; if (is_k(p, K.Arrow)) { next_tok(p); if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { next_tok(p) } } } else { next_tok(p) }; skip_nl(p) }; eat(p, K.RBrace) }; return }
+    if (is_ident(p, "struct")) {
+        next_tok(p); emit(p, "struct"); if (is_k(p, K.Ident)) { next_tok(p) }
+        if (eat(p, K.LBrace)) {
+            skip_nl(p)
+            while (!is_k(p, K.RBrace) && !is_k(p, K.Eof)) {
+                if (is_k(p, K.Star)) { next_tok(p) }
+                if (is_k(p, K.Ident)) { emit(p, "field"); next_tok(p) }
+                if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p) }
+                while (eat(p, K.Semi)) { }
+                skip_nl(p)
+            }
+            eat(p, K.RBrace)
+        }
+        return
+    }
+    if (is_ident(p, "enum")) {
+        next_tok(p); emit(p, "enum"); if (is_k(p, K.Ident)) { next_tok(p) }
+        if (eat(p, K.LBrace)) {
+            skip_nl(p)
+            while (!is_k(p, K.RBrace) && !is_k(p, K.Eof)) {
+                if (is_k(p, K.Ident)) { emit(p, "variant"); next_tok(p) }
+                if (eat(p, K.LParen)) { if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "payload"); next_tok(p) }; eat(p, K.RParen) }
+                eat(p, K.Comma)
+                while (eat(p, K.Semi)) { }
+                skip_nl(p)
+            }
+            eat(p, K.RBrace)
+        }
+        return
+    }
+    if (is_ident(p, "extern")) {
+        println "extern"
+        next_tok(p)
+        if (is_k(p, K.Str)) { next_tok(p) }
+        if (eat(p, K.LBrace)) {
+            skip_nl(p)
+            while (!is_k(p, K.RBrace) && !is_k(p, K.Eof)) {
+                if (is_ident(p, "fn")) {
+                    next_tok(p); emit(p, "extern_fn"); if (is_k(p, K.Ident)) { next_tok(p) }
+                    if (eat(p, K.LParen)) { while (!is_k(p, K.RParen) && !is_k(p, K.Eof)) { if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "param"); next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p) }; eat(p, K.Comma) }; eat(p, K.RParen) }
+                    if (is_k(p, K.Arrow)) { next_tok(p); if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { next_tok(p) } }
+                } else { next_tok(p) }
+                while (eat(p, K.Semi)) { }
+                skip_nl(p)
+            }
+            eat(p, K.RBrace)
+        }
+        return
+    }
     err(p, "unexpected top-level")
     next_tok(p)
 }

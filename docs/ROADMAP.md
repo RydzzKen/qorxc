@@ -84,7 +84,7 @@ M8d (self-hosting) is split into stages:
   - M8d4-F gate is satisfied at bootstrap level (selfhost compiler can compile/run small compiler-like subset programs end-to-end), but full M8d5 still requires much broader feature/codegen coverage.
 - M8d4 codegen/driver bootstrap: emit LLVM IR and invoke clang from Qorx.
 - M8d5 split (full self-host):
-  - [ ] **M8d5-A**: Qorx-written frontend parity for compiler-needed syntax (lexer/parser/AST, diagnostics baseline)
+  - [~] **M8d5-A**: Qorx-written frontend parity for compiler-needed syntax (lexer/parser/AST, diagnostics baseline)
   - [ ] **M8d5-B**: semantic/name resolution + type system core in Qorx (enough for compiler code subset)
   - [ ] **M8d5-C**: LLVM codegen parity in Qorx for required features (struct/enum/match/ptr/arrays/slices/casts/calls/extern)
   - [ ] **M8d5-D**: driver/CLI/module-import/file IO/build flow parity (can build multi-file Qorx projects)
