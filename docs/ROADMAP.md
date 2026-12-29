@@ -71,7 +71,16 @@ M8d (self-hosting) is split into stages:
 - M8d1 foundations: `std/fs.qrx`, `std/string.qrx`, `std/env.qrx`, `std/path.qrx`, and `std/buf.qrx` are added (bootstrap). Still missing argv/argc helpers and richer file metadata APIs.
 - M8d2 prerequisites: C-like `enum` + `match`, enum payloads with match binding (`Variant(x)`), `sizeof/alignof`, generic `std/vec.qrx`, `std/map.qrx` (`StrMapI64`), and richer `std/string` APIs (bootstrap). Still missing richer pattern matching/ergonomics, broader collections, and more compiler-oriented APIs.
 - M8d3 frontend prototype: `selfhost/src/main.qrx` implements a lexer + recursive-descent parser in Qorx for a compiler subset (fn/struct/enum/extern/using/let/if/while/match/expr basics), emits AST dumps + diagnostics, and self-parses to `== OK ==`.
-- M8d4 bootstrap subset: `selfhost/src/compiler.qrx` (written in Qorx) compiles a tiny subset (`fn main`, `print/println` string/int, `return` int) to LLVM IR and drives `clang` to produce a runnable binary.
+- M8d4 split (bootstrap codegen/driver in Qorx, `selfhost/src/compiler.qrx`):
+  - [x] **M8d4-A**: minimal codegen+driver (`fn main`, `print/println` string/int, `return`, emit LLVM IR, drive `clang`)
+  - [x] **M8d4-B**: locals/assignment/arithmetic/comparisons + control flow + functions/calls/recursion
+  - [x] **M8d4-C**: `extern "C"` declarations/calls (string/pointer boundary) + basic `struct` (literal, field read/write)
+  - [ ] **M8d4-D**: pointer/byte ops, arrays/indexing, globals, more string/IO/runtime calls for tool-like programs
+  - [ ] **M8d4-E**: enums/match, modules/imports, richer types/casts/signatures needed by compiler code
+  - [ ] **M8d4-F**: compile real compiler-subset programs end-to-end (driver + codegen maturity gate before M8d5)
+- M8d4 notes:
+  - Current implementation is intentionally i64-centric with simplified ABI/type handling.
+  - M8d4-F is the readiness gate for attempting M8d5.
 - M8d4 codegen/driver bootstrap: emit LLVM IR and invoke clang from Qorx.
 - M8d5 full self-host: Qorx compiler builds itself and passes tests.
 

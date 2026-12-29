@@ -1137,14 +1137,58 @@ pass "nested struct codegen"
 # M8d4 bootstrap: self-hosted compiler subset can emit LLVM IR and drive clang
 "$QORXC" selfhost/src/compiler.qrx -o "$tmpdir/qorxselfc"
 cat > "$tmpdir/hs_hello.qrx" << 'Q'
+extern "C" {
+    fn strlen(*u8 s) -> i64
+    fn puts(*u8 s) -> i64
+}
+
+struct Pair {
+    i64 a
+    i64 b
+}
+
+fn add(i64 a, i64 b) -> i64 {
+    return a + b
+}
+
+fn fib(i64 n) -> i64 {
+    if (n <= 1) { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn sum_pair(Pair p) -> i64 {
+    return p.a + p.b
+}
+
 fn main() -> i32 {
     println "hello from qorx selfhost compiler"
+    let a = 10
+    i64 b = 32
+    let c = add(a, b)
+    println c
+    b = b + 8
+    println b
+    let i = 0
+    let sum = 0
+    while (i < 5) {
+        sum = sum + i
+        i = i + 1
+    }
+    println sum
+    println fib(6)
+    if (sum == 10) { println "ok" } else { println "bad" }
+    puts("extern-ok")
+    println strlen("abcde")
+    let p = Pair { a: 7, b: 35 }
+    println sum_pair(p)
+    p.a = p.a + 1
+    println p.a
     return 0
 }
 Q
 env QORX_SELFHOST_INPUT="$tmpdir/hs_hello.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_test.log 2>&1
 hs_out="$($tmpdir/hs_out 2>&1)"
-assert_eq "selfhost compiler subset" "hello from qorx selfhost compiler" "$hs_out"
+assert_eq "selfhost compiler subset" "$(printf 'hello from qorx selfhost compiler\n42\n40\n10\n8\nok\nextern-ok\n5\n42\n8')" "$hs_out"
 pass "selfhost compiler subset"
 
 echo "== lex smoke (PRD examples) =="
