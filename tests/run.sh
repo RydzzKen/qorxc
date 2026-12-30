@@ -1272,6 +1272,38 @@ if ! grep -q "unknown function call" /tmp/qorxselfc_sem2.log; then
 fi
 pass "selfhost semantic unknown call check"
 
+cat > "$tmpdir/hs_sem_type.qrx" << 'Q'
+fn main() -> i32 {
+    bool x = true
+    x = 1
+    return 0
+}
+Q
+if env QORX_SELFHOST_INPUT="$tmpdir/hs_sem_type.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_sem_type_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_sem3.log 2>&1; then
+  fail "selfhost semantic type mismatch check"
+fi
+if ! grep -q "type mismatch" /tmp/qorxselfc_sem3.log; then
+  fail "selfhost semantic type mismatch message"
+fi
+pass "selfhost semantic type mismatch check"
+
+cat > "$tmpdir/hs_sem_ret.qrx" << 'Q'
+fn f() -> i64 {
+    return
+}
+fn main() -> i32 {
+    f()
+    return 0
+}
+Q
+if env QORX_SELFHOST_INPUT="$tmpdir/hs_sem_ret.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_sem_ret_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_sem4.log 2>&1; then
+  fail "selfhost semantic return check"
+fi
+if ! grep -q "returns no value" /tmp/qorxselfc_sem4.log; then
+  fail "selfhost semantic return message"
+fi
+pass "selfhost semantic return check"
+
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
   cargo test --quiet -- --nocapture >/dev/null
