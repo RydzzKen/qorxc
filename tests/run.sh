@@ -1519,6 +1519,73 @@ hs_gen2_cli_out="$("$tmpdir/hs_gen2_cli" 2>&1)"
 assert_eq "selfhost generated compiler" "cli-ok" "$hs_gen2_cli_out"
 pass "selfhost bootstrap self-build"
 
+echo "== selfhost core language parity (M8d5-F1) =="
+# M8d5-F1: selfhost codegen parity for core language/codegen features:
+# scalar/operator output, string interpolation, for loops, optionals/??,
+# defer scope/early-return ordering, and optional else handlers.
+env QORX_SELFHOST_INPUT="examples/hello.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f1_hello" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5f1_hello.log 2>&1
+hs_f1_hello="$("$tmpdir/hs_f1_hello" 2>&1)"
+assert_eq "selfhost F1 print interpolation" "$(printf 'Hello from Qorx v1!\nNumber: 9000000000 | active: true\nQorx is now v2\nCurly braces: {like this}\nDone.')" "$hs_f1_hello"
+
+env QORX_SELFHOST_INPUT="examples/expr.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f1_expr" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5f1_expr.log 2>&1
+hs_f1_expr="$("$tmpdir/hs_f1_expr" 2>&1)"
+assert_eq "selfhost F1 operators" "$(printf 'a + b = 13\na - b = 7\na * b = 30\na / b = 3\na %% b = 1\nneg: -10\n(a + b) * 2 = 26\nok = true\nsame = true\na != b = true\nnot ok = false\nbig + 1 = 9000000001')" "$hs_f1_expr"
+
+env QORX_SELFHOST_INPUT="examples/fizzbuzz.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f1_fizzbuzz" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5f1_fizzbuzz.log 2>&1
+hs_f1_fizz="$("$tmpdir/hs_f1_fizzbuzz" 2>&1)"
+[ "$(printf '%s\n' "$hs_f1_fizz" | wc -l | tr -d ' ')" = "100" ] || fail "selfhost F1 fizzbuzz line count"
+[ "$(printf '%s\n' "$hs_f1_fizz" | sed -n '3p')" = "Fizz" ] || fail "selfhost F1 fizzbuzz line 3"
+[ "$(printf '%s\n' "$hs_f1_fizz" | sed -n '5p')" = "Buzz" ] || fail "selfhost F1 fizzbuzz line 5"
+[ "$(printf '%s\n' "$hs_f1_fizz" | sed -n '15p')" = "FizzBuzz" ] || fail "selfhost F1 fizzbuzz line 15"
+[ "$(printf '%s\n' "$hs_f1_fizz" | sed -n '100p')" = "Buzz" ] || fail "selfhost F1 fizzbuzz line 100"
+pass "selfhost F1 for loop control flow"
+
+env QORX_SELFHOST_INPUT="examples/m3.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f1_m3" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5f1_m3.log 2>&1
+hs_f1_m3="$("$tmpdir/hs_f1_m3" 2>&1)"
+assert_eq "selfhost F1 structs/pointers/null coalesce" "$(printf 'value=100\np.x=10\np.y=20\nnums[0]=7\nnums[1]=8\ngot=99\nmaybe is null')" "$hs_f1_m3"
+
+cat > "$tmpdir/hs_f1_core.qrx" << 'Q'
+fn maybe(bool ok) -> ?i32 {
+    if (ok) {
+        return 42
+    }
+    return null
+}
+
+fn main() -> i32 {
+    defer println "outer"
+    ?i32 missing = null
+    println missing ?? 42
+    if (true) {
+        defer println "inner"
+        println "body"
+    }
+    i64 total = 0
+    for (i64 i = 0; i < 5; i = i + 1) {
+        defer println "step"
+        if (i == 1) { continue }
+        if (i == 3) { break }
+        total = total + i
+    }
+    println total
+    i32 ok = maybe(true) else {
+        println "bad"
+        return 1
+    }
+    println ok
+    i32 nope = maybe(false) else {
+        println "none"
+        return 0
+    }
+    println nope
+    return 0
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f1_core.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f1_core" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5f1_core.log 2>&1
+hs_f1_core="$("$tmpdir/hs_f1_core" 2>&1)"
+assert_eq "selfhost F1 defer/optional else" "$(printf '42\nbody\ninner\nstep\nstep\nstep\nstep\n2\n42\nnone\nouter')" "$hs_f1_core"
+pass "selfhost core language parity"
+
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
   cargo test --quiet -- --nocapture >/dev/null

@@ -211,7 +211,8 @@ fn emit_copy_name(*P p) -> *u8 {
     *endp = 0
     return b
 }
-struct CG { i32 tmp; i32 lbl; i32 stri; bool last_ptr; *u8 src; i64 src_n; *u8 locals; i64 locals_cap; i64 locals_len; *u8 ltypes; i64 ltypes_cap; i64 ltypes_len; *u8 strf; *u8 fnbuf; *i64 brk_stk; i64 brk_n; *i64 cont_stk; i64 cont_n; *u8 cur_ret; bool cur_is_main; i32 sret_addr; bool cur_sret; }
+struct DefEntry { *P snap; i64 scope; }
+struct CG { i32 tmp; i32 lbl; i32 stri; bool last_ptr; *u8 src; i64 src_n; *u8 locals; i64 locals_cap; i64 locals_len; *u8 ltypes; i64 ltypes_cap; i64 ltypes_len; *u8 strf; *u8 fnbuf; *i64 brk_stk; i64 brk_n; *i64 cont_stk; i64 cont_n; *u8 cur_ret; bool cur_is_main; i32 sret_addr; bool cur_sret; *DefEntry defs; i64 defs_n; i64 defs_cap; i64 scope_depth; *i64 loop_scope_stk; i64 loop_scope_n; }
 struct Val { i32 t; *u8 ty; }
 struct XS { i32 t; i32 addr; *u8 ty; i32 mode; }
 
@@ -1956,7 +1957,23 @@ fn parse_or(*P p, *u8 out, *CG cg) -> Val {
     }
     return left
 }
-fn emit_expr(*P p, *u8 out, *CG cg) -> Val { return parse_or(p, out, cg) }
+fn parse_coalesce(*P p, *u8 out, *CG cg) -> Val {
+    Val left = parse_or(p, out, cg)
+    while (is_k(p, K.KQuestion)) {
+        P save = save_p(p)
+        next_tok(p)
+        if (!is_k(p, K.KQuestion)) { restore_p(p, save); break }
+        next_tok(p)
+        Val right = parse_or(p, out, cg)
+        i32 c = cg_newtmp(cg)
+        emit_s(out, "  %t"); emit_int(out, c as i64); emit_s(out, " = icmp eq i64 %t"); emit_int(out, left.t as i64); emit_s(out, ", 0\n")
+        i32 r = cg_newtmp(cg)
+        emit_s(out, "  %t"); emit_int(out, r as i64); emit_s(out, " = select i1 %t"); emit_int(out, c as i64); emit_s(out, ", i64 %t"); emit_int(out, right.t as i64); emit_s(out, ", i64 %t"); emit_int(out, left.t as i64); emit_nl(out)
+        left = Val { t: r, ty: left.ty }
+    }
+    return left
+}
+fn emit_expr(*P p, *u8 out, *CG cg) -> Val { return parse_coalesce(p, out, cg) }
 
 
 fn emit_type_start(*P p, *u8 src, i64 n) -> bool {
@@ -2026,6 +2043,172 @@ fn emit_print_val(*u8 out, *CG cg, Val v) {
     emit_s(out, "  call i32 (ptr, ...) @printf(ptr @.fmt_i, i64 %t"); emit_int(out, v.t as i64); emit_s(out, ")\n")
 }
 
+
+fn emit_print_string_lit(*u8 text, i64 len, *u8 out, *CG cg) {
+    i64 seg = 0
+    i64 i = 0
+    while (i < len) {
+        *u8 q = (text as i64 + i) as *u8
+        u8 c = *q
+        if (c == 123 && i + 1 < len) {
+            *u8 q2 = (text as i64 + i + 1) as *u8
+            if (*q2 == 123) { i = i + 2; continue }
+            if (i > seg) {
+                i32 a = emit_string_lit(out, cg, (text as i64 + seg) as *u8, i - seg)
+                emit_print_val(out, cg, Val { t: a, ty: "str" })
+            }
+            i64 j = i + 1
+            while (j < len) {
+                *u8 qj = (text as i64 + j) as *u8
+                if (*qj == 125) { break }
+                j = j + 1
+            }
+            i64 nl = j - (i + 1)
+            *u8 nm = alloc(nl + 1)
+            i64 k = 0
+            while (k < nl) {
+                *u8 sp = (text as i64 + i + 1 + k) as *u8
+                *u8 dp = (nm as i64 + k) as *u8
+                *dp = *sp
+                k = k + 1
+            }
+            *u8 np = (nm as i64 + nl) as *u8
+            *np = 0
+            XS vx = emit_var_base_xs(out, cg, nm)
+            Val vv = xs_rval(out, cg, vx)
+            emit_print_val(out, cg, vv)
+            if (j < len) { i = j + 1 } else { i = len }
+            seg = i
+        } else if (c == 125 && i + 1 < len) {
+            *u8 q2 = (text as i64 + i + 1) as *u8
+            if (*q2 == 125) { i = i + 2 } else { i = i + 1 }
+        } else {
+            i = i + 1
+        }
+    }
+    if (seg < len) {
+        i32 a = emit_string_lit(out, cg, (text as i64 + seg) as *u8, len - seg)
+        emit_print_val(out, cg, Val { t: a, ty: "str" })
+    }
+}
+
+fn cg_push_scope(*CG cg) {
+    cg->scope_depth = cg->scope_depth + 1
+}
+fn cg_add_defer(*CG cg, P snap) {
+    if (cg->defs_n >= cg->defs_cap) { return }
+    *DefEntry e = (cg->defs as i64 + cg->defs_n * sizeof(DefEntry)) as *DefEntry
+    *P sp = alloc(sizeof(P)) as *P
+    restore_p(sp, snap)
+    e->snap = sp
+    e->scope = cg->scope_depth
+    cg->defs_n = cg->defs_n + 1
+}
+fn emit_defer_target(*P p, *u8 out, *CG cg, bool is_main) {
+    skip_nl(p)
+    if (is_k(p, K.KLBrace)) {
+        next_tok(p)
+        skip_nl(p)
+        while (!is_k(p, K.KRBrace) && !is_k(p, K.KEof)) {
+            bool t = emit_stmt(p, out, cg, is_main)
+            skip_nl(p)
+            if (t) { if (!is_k(p, K.KRBrace)) { skip_to_rbrace(p) }; break }
+        }
+        if (is_k(p, K.KRBrace)) { next_tok(p) }
+    } else {
+        emit_stmt(p, out, cg, is_main)
+    }
+}
+fn cg_emit_all_defers(*u8 out, *CG cg, bool is_main) {
+    i64 j = cg->defs_n
+    while (j > 0) {
+        j = j - 1
+        *DefEntry e = (cg->defs as i64 + j * sizeof(DefEntry)) as *DefEntry
+        P d = save_p(e->snap)
+        emit_defer_target(&d, out, cg, is_main)
+    }
+}
+fn cg_pop_scope_defers(*u8 out, *CG cg, bool is_main) {
+    i64 depth = cg->scope_depth
+    i64 j = cg->defs_n
+    while (j > 0) {
+        *DefEntry e = (cg->defs as i64 + (j - 1) * sizeof(DefEntry)) as *DefEntry
+        if (e->scope != depth) { break }
+        j = j - 1
+    }
+    i64 k = cg->defs_n
+    while (k > j) {
+        k = k - 1
+        *DefEntry e = (cg->defs as i64 + k * sizeof(DefEntry)) as *DefEntry
+        P d = save_p(e->snap)
+        emit_defer_target(&d, out, cg, is_main)
+    }
+    cg->defs_n = j
+    if (cg->scope_depth > 0) { cg->scope_depth = cg->scope_depth - 1 }
+}
+fn cg_discard_scope(*CG cg) {
+    i64 depth = cg->scope_depth
+    i64 j = cg->defs_n
+    while (j > 0) {
+        *DefEntry e = (cg->defs as i64 + (j - 1) * sizeof(DefEntry)) as *DefEntry
+        if (e->scope != depth) { break }
+        j = j - 1
+    }
+    cg->defs_n = j
+    if (cg->scope_depth > 0) { cg->scope_depth = cg->scope_depth - 1 }
+}
+fn cg_emit_loop_defers(*u8 out, *CG cg, bool is_main) {
+    if (cg->loop_scope_n <= 0) { return }
+    i64 boundary = cg->loop_scope_stk[cg->loop_scope_n - 1]
+    i64 j = cg->defs_n
+    while (j > 0) {
+        *DefEntry e = (cg->defs as i64 + (j - 1) * sizeof(DefEntry)) as *DefEntry
+        if (e->scope <= boundary) { break }
+        j = j - 1
+    }
+    i64 k = cg->defs_n
+    while (k > j) {
+        k = k - 1
+        *DefEntry e = (cg->defs as i64 + k * sizeof(DefEntry)) as *DefEntry
+        P d = save_p(e->snap)
+        emit_defer_target(&d, out, cg, is_main)
+    }
+}
+fn emit_block_or_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
+    bool term = false
+    skip_nl(p)
+    if (eat(p, K.KLBrace)) {
+        skip_nl(p)
+        while (!is_k(p, K.KRBrace) && !is_k(p, K.KEof)) {
+            term = emit_stmt(p, out, cg, is_main)
+            skip_nl(p)
+            if (term) { if (!is_k(p, K.KRBrace)) { skip_to_rbrace(p) }; break }
+        }
+        if (is_k(p, K.KRBrace)) { next_tok(p) }
+    } else {
+        term = emit_stmt(p, out, cg, is_main)
+    }
+    return term
+}
+fn emit_optional_else_decl(*P p, *u8 out, *CG cg, *u8 name, *u8 ty, Val init, bool is_main) {
+    next_tok(p) // else
+    skip_nl(p)
+    i32 ok = emit_cond_i1(out, cg, init)
+    i32 ok_l = cg_newlbl(cg)
+    i32 err_l = cg_newlbl(cg)
+    i32 end_l = cg_newlbl(cg)
+    emit_s(out, "  br i1 %t"); emit_int(out, ok as i64); emit_s(out, ", label %L"); emit_int(out, ok_l as i64); emit_s(out, ", label %L"); emit_int(out, err_l as i64); emit_nl(out)
+    emit_s(out, "L"); emit_int(out, err_l as i64); emit_s(out, ":\n")
+    cg_push_scope(cg)
+    bool err_term = emit_block_or_stmt(p, out, cg, is_main)
+    if (err_term) { cg_discard_scope(cg) } else { cg_pop_scope_defers(out, cg, is_main) }
+    if (!err_term) { emit_s(out, "  br label %L"); emit_int(out, end_l as i64); emit_nl(out) }
+    emit_s(out, "L"); emit_int(out, ok_l as i64); emit_s(out, ":\n")
+    if (st.str_length(name) > 0) { emit_local_decl(out, cg, name, ty, 1, init) }
+    emit_s(out, "  br label %L"); emit_int(out, end_l as i64); emit_nl(out)
+    emit_s(out, "L"); emit_int(out, end_l as i64); emit_s(out, ":\n")
+}
+
 fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
     skip_nl(p)
     if (is_k(p, K.KRBrace)) { return false }
@@ -2035,8 +2218,13 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
         next_tok(p)
         bool more = true
         while (more) {
-            Val v = emit_expr(p, out, cg)
-            emit_print_val(out, cg, v)
+            if (is_k(p, K.KStr)) {
+                emit_print_string_lit(p->text, p->len, out, cg)
+                next_tok(p)
+            } else {
+                Val v = emit_expr(p, out, cg)
+                emit_print_val(out, cg, v)
+            }
             if (eat(p, K.KComma)) { more = true } else { more = false }
         }
         if (nl) { emit_s(out, "  call i32 (ptr, ...) @printf(ptr @.fmt_nl)\n") }
@@ -2047,6 +2235,7 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
         next_tok(p)
         bool has_val = !is_k(p, K.KNl) && !is_k(p, K.KRBrace) && !is_k(p, K.KSemi) && !is_k(p, K.KEof)
         if (!has_val) {
+            cg_emit_all_defers(out, cg, is_main)
             if (is_main) { emit_s(out, "  ret i32 0\n") }
             else if (cg->cur_sret) { emit_s(out, "  ret void\n") }
             else { emit_s(out, "  ret i64 0\n") }
@@ -2055,12 +2244,15 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
             if (is_main) {
                 i32 t = cg_newtmp(cg)
                 emit_s(out, "  %t"); emit_int(out, t as i64); emit_s(out, " = trunc i64 %t"); emit_int(out, v.t as i64); emit_s(out, " to i32\n")
+                cg_emit_all_defers(out, cg, is_main)
                 emit_s(out, "  ret i32 %t"); emit_int(out, t as i64); emit_nl(out)
             } else if (cg->cur_sret) {
                 i64 sz = type_size(cg->src, cg->src_n, cg->cur_ret)
                 emit_memcpy(out, cg, cg->sret_addr, v.t, sz)
+                cg_emit_all_defers(out, cg, is_main)
                 emit_s(out, "  ret void\n")
             } else {
+                cg_emit_all_defers(out, cg, is_main)
                 emit_s(out, "  ret i64 %t"); emit_int(out, v.t as i64); emit_nl(out)
             }
         }
@@ -2078,16 +2270,9 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
         i32 end_l = cg_newlbl(cg)
         emit_s(out, "  br i1 %t"); emit_int(out, cond as i64); emit_s(out, ", label %L"); emit_int(out, then_l as i64); emit_s(out, ", label %L"); emit_int(out, else_l as i64); emit_nl(out)
         emit_s(out, "L"); emit_int(out, then_l as i64); emit_s(out, ":\n")
-        bool then_term = false
-        if (eat(p, K.KLBrace)) {
-            skip_nl(p)
-            while (!is_k(p, K.KRBrace) && !is_k(p, K.KEof)) {
-                then_term = emit_stmt(p, out, cg, is_main)
-                skip_nl(p)
-                if (then_term) { if (!is_k(p, K.KRBrace)) { skip_to_rbrace(p) }; break }
-            }
-            if (is_k(p, K.KRBrace)) { next_tok(p) }
-        } else { then_term = emit_stmt(p, out, cg, is_main) }
+        cg_push_scope(cg)
+        bool then_term = emit_block_or_stmt(p, out, cg, is_main)
+        if (then_term) { cg_discard_scope(cg) } else { cg_pop_scope_defers(out, cg, is_main) }
         if (!then_term) { emit_s(out, "  br label %L"); emit_int(out, end_l as i64); emit_nl(out) }
         emit_s(out, "L"); emit_int(out, else_l as i64); emit_s(out, ":\n")
         bool else_term = false
@@ -2095,17 +2280,9 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
         if (is_ident(p, "else")) {
             next_tok(p)
             skip_nl(p)
-            if (is_ident(p, "if")) {
-                else_term = emit_stmt(p, out, cg, is_main)
-            } else if (eat(p, K.KLBrace)) {
-                skip_nl(p)
-                while (!is_k(p, K.KRBrace) && !is_k(p, K.KEof)) {
-                    else_term = emit_stmt(p, out, cg, is_main)
-                    skip_nl(p)
-                    if (else_term) { if (!is_k(p, K.KRBrace)) { skip_to_rbrace(p) }; break }
-                }
-                if (is_k(p, K.KRBrace)) { next_tok(p) }
-            } else { else_term = emit_stmt(p, out, cg, is_main) }
+            cg_push_scope(cg)
+            else_term = emit_block_or_stmt(p, out, cg, is_main)
+            if (else_term) { cg_discard_scope(cg) } else { cg_pop_scope_defers(out, cg, is_main) }
         }
         if (!else_term) { emit_s(out, "  br label %L"); emit_int(out, end_l as i64); emit_nl(out) }
         emit_s(out, "L"); emit_int(out, end_l as i64); emit_s(out, ":\n")
@@ -2128,20 +2305,68 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
         cg->brk_n = cg->brk_n + 1
         cg->cont_stk[cg->cont_n] = cond_l as i64
         cg->cont_n = cg->cont_n + 1
-        bool body_term = false
-        if (eat(p, K.KLBrace)) {
-            skip_nl(p)
-            while (!is_k(p, K.KRBrace) && !is_k(p, K.KEof)) {
-                body_term = emit_stmt(p, out, cg, is_main)
-                skip_nl(p)
-                if (body_term) { if (!is_k(p, K.KRBrace)) { skip_to_rbrace(p) }; break }
-            }
-            if (is_k(p, K.KRBrace)) { next_tok(p) }
-        } else { body_term = emit_stmt(p, out, cg, is_main) }
+        cg->loop_scope_stk[cg->loop_scope_n] = cg->scope_depth
+        cg->loop_scope_n = cg->loop_scope_n + 1
+        cg_push_scope(cg)
+        bool body_term = emit_block_or_stmt(p, out, cg, is_main)
+        if (body_term) { cg_discard_scope(cg) } else { cg_pop_scope_defers(out, cg, is_main) }
         cg->brk_n = cg->brk_n - 1
         cg->cont_n = cg->cont_n - 1
+        cg->loop_scope_n = cg->loop_scope_n - 1
         if (!body_term) { emit_s(out, "  br label %L"); emit_int(out, cond_l as i64); emit_nl(out) }
         emit_s(out, "L"); emit_int(out, end_l as i64); emit_s(out, ":\n")
+        return false
+    }
+    if (is_ident(p, "for")) {
+        next_tok(p)
+        eat(p, K.KLParen)
+        cg_push_scope(cg)
+        skip_nl(p)
+        if (is_k(p, K.KSemi)) { next_tok(p) } else { emit_stmt(p, out, cg, is_main) }
+        skip_nl(p)
+        i32 cond_l = cg_newlbl(cg)
+        i32 body_l = cg_newlbl(cg)
+        i32 step_l = cg_newlbl(cg)
+        i32 end_l = cg_newlbl(cg)
+        emit_s(out, "  br label %L"); emit_int(out, cond_l as i64); emit_nl(out)
+        emit_s(out, "L"); emit_int(out, cond_l as i64); emit_s(out, ":\n")
+        Val cv = val_zero()
+        if (is_k(p, K.KSemi)) { cv = Val { t: emit_const_i64(out, cg, 1), ty: "bool" } }
+        else { cv = emit_expr(p, out, cg) }
+        i32 cond = emit_cond_i1(out, cg, cv)
+        eat(p, K.KSemi)
+        skip_nl(p)
+        P step_at = save_p(p)
+        i32 pd = 0
+        while (!is_k(p, K.KEof)) {
+            if (is_k(p, K.KLParen)) { pd = pd + 1 }
+            else if (is_k(p, K.KRParen)) { if (pd == 0) { break }; pd = pd - 1 }
+            next_tok(p)
+        }
+        eat(p, K.KRParen)
+        emit_s(out, "  br i1 %t"); emit_int(out, cond as i64); emit_s(out, ", label %L"); emit_int(out, body_l as i64); emit_s(out, ", label %L"); emit_int(out, end_l as i64); emit_nl(out)
+        emit_s(out, "L"); emit_int(out, body_l as i64); emit_s(out, ":\n")
+        cg->brk_stk[cg->brk_n] = end_l as i64
+        cg->brk_n = cg->brk_n + 1
+        cg->cont_stk[cg->cont_n] = step_l as i64
+        cg->cont_n = cg->cont_n + 1
+        cg->loop_scope_stk[cg->loop_scope_n] = cg->scope_depth
+        cg->loop_scope_n = cg->loop_scope_n + 1
+        cg_push_scope(cg)
+        bool body_term = emit_block_or_stmt(p, out, cg, is_main)
+        P after_body = save_p(p)
+        if (body_term) { cg_discard_scope(cg) } else { cg_pop_scope_defers(out, cg, is_main) }
+        cg->brk_n = cg->brk_n - 1
+        cg->cont_n = cg->cont_n - 1
+        cg->loop_scope_n = cg->loop_scope_n - 1
+        if (!body_term) { emit_s(out, "  br label %L"); emit_int(out, step_l as i64); emit_nl(out) }
+        emit_s(out, "L"); emit_int(out, step_l as i64); emit_s(out, ":\n")
+        restore_p(p, step_at)
+        if (!is_k(p, K.KRParen)) { emit_stmt(p, out, cg, is_main) }
+        emit_s(out, "  br label %L"); emit_int(out, cond_l as i64); emit_nl(out)
+        restore_p(p, after_body)
+        emit_s(out, "L"); emit_int(out, end_l as i64); emit_s(out, ":\n")
+        cg_pop_scope_defers(out, cg, is_main)
         return false
     }
     if (is_ident(p, "match")) {
@@ -2233,6 +2458,7 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
                     emit_s(out, "  br i1 %t"); emit_int(out, cmp as i64); emit_s(out, ", label %L"); emit_int(out, arm_l as i64); emit_s(out, ", label %L"); emit_int(out, next_l as i64); emit_nl(out)
                 }
                 emit_s(out, "L"); emit_int(out, arm_l as i64); emit_s(out, ":\n")
+                cg_push_scope(cg)
                 if (pk == 2 && has_bind) {
                     if (mv_pay) {
                         i64 poff = enum_payload_offset(cg->src, cg->src_n, ename)
@@ -2245,17 +2471,8 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
                         emit_local_decl(out, cg, bindn, "i64", 1, zv)
                     }
                 }
-                bool term = false
-                if (is_k(p, K.KLBrace)) {
-                    next_tok(p)
-                    skip_nl(p)
-                    while (!is_k(p, K.KRBrace) && !is_k(p, K.KEof)) {
-                        term = emit_stmt(p, out, cg, is_main)
-                        skip_nl(p)
-                        if (term) { if (!is_k(p, K.KRBrace)) { skip_to_rbrace(p) }; break }
-                    }
-                    if (is_k(p, K.KRBrace)) { next_tok(p) }
-                } else { term = emit_stmt(p, out, cg, is_main) }
+                bool term = emit_block_or_stmt(p, out, cg, is_main)
+                if (term) { cg_discard_scope(cg) } else { cg_pop_scope_defers(out, cg, is_main) }
                 if (!term) { emit_s(out, "  br label %L"); emit_int(out, end_l as i64); emit_nl(out) }
                 emit_s(out, "L"); emit_int(out, next_l as i64); emit_s(out, ":\n")
                 skip_nl(p)
@@ -2281,6 +2498,11 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
             has_init = true
             if (!typed) { ty = init.ty }
         }
+        if (has_init && is_ident(p, "else")) {
+            emit_optional_else_decl(p, out, cg, name, ty, init, is_main)
+            eat(p, K.KSemi)
+            return false
+        }
         if (st.str_length(name) > 0) {
             if (has_init) { emit_local_decl(out, cg, name, ty, 1, init) }
             else { emit_local_decl(out, cg, name, ty, 0, init) }
@@ -2300,6 +2522,11 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
         } else if (eat(p, K.KSemi)) {
             has_init = false
         }
+        if (has_init && is_ident(p, "else")) {
+            emit_optional_else_decl(p, out, cg, name, ty, init, is_main)
+            eat(p, K.KSemi)
+            return false
+        }
         if (st.str_length(name) > 0) {
             if (has_init) { emit_local_decl(out, cg, name, ty, 1, init) }
             else { emit_local_decl(out, cg, name, ty, 0, init) }
@@ -2311,6 +2538,7 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
         next_tok(p)
         eat(p, K.KSemi)
         if (cg->brk_n > 0) {
+            cg_emit_loop_defers(out, cg, is_main)
             i32 blbl = cg->brk_stk[cg->brk_n - 1] as i32
             emit_s(out, "  br label %L"); emit_int(out, blbl as i64); emit_nl(out)
         }
@@ -2320,6 +2548,7 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
         next_tok(p)
         eat(p, K.KSemi)
         if (cg->cont_n > 0) {
+            cg_emit_loop_defers(out, cg, is_main)
             i32 clbl = cg->cont_stk[cg->cont_n - 1] as i32
             emit_s(out, "  br label %L"); emit_int(out, clbl as i64); emit_nl(out)
         }
@@ -2327,8 +2556,12 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
     }
     if (is_ident(p, "defer")) {
         next_tok(p)
+        skip_nl(p)
+        P snap = save_p(p)
+        cg_add_defer(cg, snap)
         if (is_k(p, K.KLBrace)) { skip_block_tokens(p); if (is_k(p, K.KRBrace)) { next_tok(p) } }
         else { skip_line_tokens(p) }
+        eat(p, K.KSemi)
         return false
     }
     XS lv = parse_unary_xs(p, out, cg)
@@ -2652,6 +2885,9 @@ fn emit_function_buf(*P p, *u8 out, *CG cg) {
     cg->cur_is_main = is_main
     cg->cur_sret = sret
     cg->sret_addr = 0
+    cg->defs_n = 0
+    cg->scope_depth = 0
+    cg->loop_scope_n = 0
     cg_clear_locals(cg)
     if (is_main) {
         emit_s(out, "define i32 @main() {{\nentry:\n")
@@ -2711,6 +2947,7 @@ fn emit_function_buf(*P p, *u8 out, *CG cg) {
         return
     }
     skip_nl(p)
+    cg_push_scope(cg)
     bool term = false
     while (!is_k(p, K.KRBrace) && !is_k(p, K.KEof)) {
         if (is_k(p, K.KNl)) { next_tok(p); continue }
@@ -2724,6 +2961,7 @@ fn emit_function_buf(*P p, *u8 out, *CG cg) {
     }
     if (is_k(p, K.KRBrace)) { next_tok(p) }
     if (!term) {
+        cg_emit_all_defers(out, cg, is_main)
         if (is_main) { emit_s(out, "  ret i32 0\n") }
         else if (sret) { emit_s(out, "  ret void\n") }
         else { emit_s(out, "  ret i64 0\n") }
@@ -4027,7 +4265,9 @@ fn main() -> i32 {
     *ltypes_buf = 0
     *i64 brk_stk = alloc(8 * 64) as *i64
     *i64 cont_stk = alloc(8 * 64) as *i64
-    CG cg = CG { tmp: 0, lbl: 0, stri: 0, last_ptr: false, src: src, src_n: src_n, locals: locals_buf, locals_cap: 4096, locals_len: 0, ltypes: ltypes_buf, ltypes_cap: 8192, ltypes_len: 0, strf: gl, fnbuf: fn_path, brk_stk: brk_stk, brk_n: 0, cont_stk: cont_stk, cont_n: 0, cur_ret: "void", cur_is_main: false, sret_addr: 0, cur_sret: false }
+    *DefEntry defs_buf = alloc(sizeof(DefEntry) * 256) as *DefEntry
+    *i64 loop_scope_stk = alloc(8 * 64) as *i64
+    CG cg = CG { tmp: 0, lbl: 0, stri: 0, last_ptr: false, src: src, src_n: src_n, locals: locals_buf, locals_cap: 4096, locals_len: 0, ltypes: ltypes_buf, ltypes_cap: 8192, ltypes_len: 0, strf: gl, fnbuf: fn_path, brk_stk: brk_stk, brk_n: 0, cont_stk: cont_stk, cont_n: 0, cur_ret: "void", cur_is_main: false, sret_addr: 0, cur_sret: false, defs: defs_buf, defs_n: 0, defs_cap: 256, scope_depth: 0, loop_scope_stk: loop_scope_stk, loop_scope_n: 0 }
     P q = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
     next_tok(&q)
     skip_nl(&q)
