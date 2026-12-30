@@ -11,6 +11,7 @@ extern "C" {
     fn ftell(*u8 f) -> i64
     fn system(*u8 cmd) -> i32
     fn remove(*u8 path) -> i32
+    fn write(i32 fd, *u8 buf, i64 n) -> i64
 }
 
 fn is_alpha(u8 c) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
@@ -212,7 +213,7 @@ fn emit_copy_name(*P p) -> *u8 {
     return b
 }
 struct DefEntry { *P snap; i64 scope; }
-struct CG { i32 tmp; i32 lbl; i32 stri; bool last_ptr; *u8 src; i64 src_n; *u8 locals; i64 locals_cap; i64 locals_len; *u8 ltypes; i64 ltypes_cap; i64 ltypes_len; *u8 strf; *u8 fnbuf; *i64 brk_stk; i64 brk_n; *i64 cont_stk; i64 cont_n; *u8 cur_ret; bool cur_is_main; i32 sret_addr; bool cur_sret; *DefEntry defs; i64 defs_n; i64 defs_cap; i64 scope_depth; *i64 loop_scope_stk; i64 loop_scope_n; }
+struct CG { i32 tmp; i32 lbl; i32 stri; bool last_ptr; *u8 src; i64 src_n; *u8 locals; i64 locals_cap; i64 locals_len; *u8 ltypes; i64 ltypes_cap; i64 ltypes_len; *u8 strf; *u8 fnbuf; *i64 brk_stk; i64 brk_n; *i64 cont_stk; i64 cont_n; *u8 cur_ret; bool cur_is_main; i32 sret_addr; bool cur_sret; bool cur_fallible; i32 err_addr; i32 diag_err; *u8 last_call_name; *DefEntry defs; i64 defs_n; i64 defs_cap; i64 scope_depth; *i64 loop_scope_stk; i64 loop_scope_n; }
 struct Val { i32 t; *u8 ty; }
 struct XS { i32 t; i32 addr; *u8 ty; i32 mode; }
 
@@ -444,6 +445,14 @@ fn ty_array_len(*u8 ty, *i64 out_n) -> *u8 {
     if (any) { *out_n = v } else { *out_n = 0 - 1 }
     return str_sub(ty, i + 1)
 }
+fn ty_is_opt(*u8 ty) -> bool {
+    if (ty == 0 as *u8) { return false }
+    return ty_first(ty) == 63
+}
+fn ty_is_err(*u8 ty) -> bool {
+    if (ty == 0 as *u8) { return false }
+    return ty_first(ty) == 33
+}
 fn ty_strip_prefix(*u8 ty) -> *u8 {
     if (ty_first(ty) == 63 || ty_first(ty) == 33) { return ty_strip_prefix(str_sub(ty, 1)) }
     return ty
@@ -465,7 +474,8 @@ fn skip_angle_tokens(*P p) {
     }
 }
 fn parse_type_str(*P p) -> *u8 {
-    if (is_k(p, K.KQuestion) || is_k(p, K.KBang)) { next_tok(p); return parse_type_str(p) }
+    if (is_k(p, K.KQuestion)) { next_tok(p); return str_cat2("?", parse_type_str(p)) }
+    if (is_k(p, K.KBang)) { next_tok(p); return str_cat2("!", parse_type_str(p)) }
     if (is_k(p, K.KStar)) { next_tok(p); return str_cat2("*", parse_type_str(p)) }
     if (is_k(p, K.KLBrack)) {
         next_tok(p)
@@ -535,6 +545,7 @@ fn ty_is_builtin_name(*u8 t) -> bool {
     return false
 }
 fn is_struct_name(*u8 src, i64 src_n, *u8 sname) -> bool {
+    if (st.str_equal(sname, "Error")) { return true }
     if (ty_is_builtin_name(sname)) { return false }
     P q = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
     next_tok(&q)
@@ -751,6 +762,11 @@ fn enum_variant_lookup(*u8 src, i64 src_n, *u8 ename, *u8 vname, *i64 out_tag, *
 fn struct_field_lookup(*u8 src, i64 src_n, *u8 sname, *u8 fname, *i32 out_idx, *bool out_found) -> *u8 {
     *out_found = false
     *out_idx = 0
+    if (st.str_equal(sname, "Error")) {
+        if (st.str_equal(fname, "code")) { *out_idx = 0; *out_found = true; return str_dup2("i32") }
+        if (st.str_equal(fname, "message")) { *out_idx = 1; *out_found = true; return str_dup2("str") }
+        return str_dup2("i64")
+    }
     P q = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
     next_tok(&q)
     while (!is_k(&q, K.KEof)) {
@@ -790,6 +806,11 @@ fn struct_field_info(*u8 src, i64 src_n, *u8 sname, *u8 fname, *i64 out_off, *i3
     *out_found = false
     *out_idx = 0
     *out_off = 0
+    if (st.str_equal(sname, "Error")) {
+        if (st.str_equal(fname, "code")) { *out_off = 0; *out_idx = 0; *out_found = true; return str_dup2("i32") }
+        if (st.str_equal(fname, "message")) { *out_off = 8; *out_idx = 1; *out_found = true; return str_dup2("str") }
+        return str_dup2("i64")
+    }
     P q = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
     next_tok(&q)
     while (!is_k(&q, K.KEof)) {
@@ -834,6 +855,7 @@ fn struct_field_info(*u8 src, i64 src_n, *u8 sname, *u8 fname, *i64 out_off, *i3
     return str_dup2("i64")
 }
 fn struct_layout(*u8 src, i64 src_n, *u8 sname, *i64 out_align) -> i64 {
+    if (st.str_equal(sname, "Error")) { *out_align = 8; return 16 }
     i64 off = 0
     i64 max_al = 1
     P q = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
@@ -1328,6 +1350,105 @@ fn emit_local_decl(*u8 out, *CG cg, *u8 name, *u8 ty, i32 has_init, Val init) {
         }
     }
 }
+fn diag_write(*u8 s) {
+    i64 n = st.str_length(s)
+    if (n > 0) { write(2, s, n) }
+}
+fn diag_write_nl(*u8 s) {
+    diag_write(s)
+    diag_write("\n")
+}
+fn cg_diag(*CG cg, *u8 code, *u8 msg, *u8 help) {
+    cg->diag_err = 1
+    diag_write("error[")
+    diag_write(code)
+    diag_write("]: ")
+    diag_write_nl(msg)
+    diag_write("  = help: ")
+    diag_write_nl(help)
+}
+fn cg_diag_e120_call(*CG cg, *u8 name, *u8 inner) {
+    *u8 msg = str_cat2("fallible call to `", name)
+    msg = str_cat2(msg, "` returns `!")
+    msg = str_cat2(msg, inner)
+    msg = str_cat2(msg, "` and must be handled with `else`")
+    *u8 help = str_cat2("handle it with `", inner)
+    help = str_cat2(help, " v = ")
+    help = str_cat2(help, name)
+    help = str_cat2(help, "() else {{ ... }}` or `")
+    help = str_cat2(help, inner)
+    help = str_cat2(help, " v = ")
+    help = str_cat2(help, name)
+    help = str_cat2(help, "() else err {{ ... }}`")
+    cg_diag(cg, "E120", msg, help)
+}
+fn cg_diag_e120_value(*CG cg, *u8 ty) {
+    *u8 inner = ty_strip_prefix(ty)
+    *u8 msg = str_cat2("fallible value `!", inner)
+    msg = str_cat2(msg, "` must be handled with `else`")
+    *u8 help = "bind it with `T value = call() else {{ ... }}` or `T value = call() else err {{ ... }}`"
+    cg_diag(cg, "E120", msg, help)
+}
+fn cg_diag_unhandled(*CG cg, *u8 ty) {
+    if (cg->last_call_name != 0 as *u8) {
+        if (st.str_length(cg->last_call_name) > 0) {
+            cg_diag_e120_call(cg, cg->last_call_name, ty_strip_prefix(ty))
+            return
+        }
+    }
+    cg_diag_e120_value(cg, ty)
+}
+
+fn emit_add_i64_const(*u8 out, *CG cg, i32 base, i64 off) -> i32 {
+    if (off == 0) { return base }
+    i32 a = cg_newtmp(cg)
+    emit_s(out, "  %t"); emit_int(out, a as i64); emit_s(out, " = add i64 %t"); emit_int(out, base as i64)
+    emit_s(out, ", "); emit_int(out, off); emit_nl(out)
+    return a
+}
+fn emit_store_imm_off(*u8 out, *CG cg, i32 base, i64 off, i64 val) {
+    i32 a = emit_add_i64_const(out, cg, base, off)
+    i32 p = emit_ptr_from_i64(out, cg, a)
+    emit_s(out, "  store i64 "); emit_int(out, val); emit_s(out, ", ptr %t"); emit_int(out, p as i64); emit_nl(out)
+}
+fn emit_store_val_off(*u8 out, *CG cg, i32 base, i64 off, i32 val) {
+    i32 a = emit_add_i64_const(out, cg, base, off)
+    i32 p = emit_ptr_from_i64(out, cg, a)
+    emit_s(out, "  store i64 %t"); emit_int(out, val as i64); emit_s(out, ", ptr %t"); emit_int(out, p as i64); emit_nl(out)
+}
+fn emit_load_i64_off(*u8 out, *CG cg, i32 base, i64 off) -> i32 {
+    i32 a = emit_add_i64_const(out, cg, base, off)
+    i32 p = emit_ptr_from_i64(out, cg, a)
+    i32 r = cg_newtmp(cg)
+    emit_s(out, "  %t"); emit_int(out, r as i64); emit_s(out, " = load i64, ptr %t"); emit_int(out, p as i64); emit_nl(out)
+    return r
+}
+fn emit_err_header_ok(*u8 out, *CG cg, i32 base) {
+    emit_store_imm_off(out, cg, base, 0, 1)
+    emit_store_imm_off(out, cg, base, 8, 0)
+    emit_store_imm_off(out, cg, base, 16, 0)
+}
+fn emit_err_header_fail(*u8 out, *CG cg, i32 base, i32 code, i32 msg) {
+    emit_store_imm_off(out, cg, base, 0, 0)
+    emit_store_val_off(out, cg, base, 8, code)
+    emit_store_val_off(out, cg, base, 16, msg)
+}
+fn emit_err_store_value(*u8 out, *CG cg, i32 base, *u8 inner, Val v) {
+    if (st.str_equal(inner, "void")) { return }
+    i32 va = emit_add_i64_const(out, cg, base, 24)
+    emit_store_typed(out, cg, va, inner, v)
+}
+fn emit_error_val_from_result(*u8 out, *CG cg, i32 result) -> Val {
+    i32 frame = emit_alloca_frame(out, cg, 16, 8)
+    emit_memset(out, cg, frame, 16, 0)
+    i32 code = emit_load_i64_off(out, cg, result, 8)
+    emit_store_typed(out, cg, frame, "i32", Val { t: code, ty: "i32" })
+    i32 msg = emit_load_i64_off(out, cg, result, 16)
+    i32 ma = emit_add_i64_const(out, cg, frame, 8)
+    emit_store_typed(out, cg, ma, "str", Val { t: msg, ty: "str" })
+    return Val { t: frame, ty: "Error" }
+}
+
 fn cg_clear_locals(*CG cg) {
     cg->ltypes_len = 0
     if (cg->ltypes != 0 as *u8) { *u8 p0 = cg->ltypes as *u8; *p0 = 0 }
@@ -1472,6 +1593,23 @@ fn emit_extern_call_vals(*u8 out, *CG cg, *u8 name, *i64 ab, *i64 aty, i64 ac) -
 fn emit_user_call_vals(*u8 out, *CG cg, *u8 name, *i64 ab, i64 ac) -> Val {
     *u8 rt = user_fn_ret_type(cg->src, cg->src_n, name)
     if (str_missing(rt)) { rt = "i64" }
+    if (ty_is_err(rt)) {
+        *u8 inner = ty_strip_prefix(rt)
+        i64 vsz = type_size(cg->src, cg->src_n, inner)
+        if (vsz < 8) { vsz = 8 }
+        if (vsz % 8 != 0) { vsz = vsz + (8 - (vsz % 8)) }
+        i64 total = 24 + vsz
+        i32 buf = emit_alloca_frame(out, cg, total, 8)
+        i32 bp = emit_ptr_from_i64(out, cg, buf)
+        emit_s(out, "  call void @"); emit_s(out, name); emit_s(out, "(ptr %t"); emit_int(out, bp as i64)
+        i64 i = 0
+        while (i < ac) {
+            emit_s(out, ", i64 %t"); emit_int(out, ab[i])
+            i = i + 1
+        }
+        emit_s(out, ")\n")
+        return Val { t: buf, ty: rt }
+    }
     if (ty_is_inline_agg(cg->src, cg->src_n, rt)) {
         i64 sz = type_size(cg->src, cg->src_n, rt)
         if (sz < 1) { sz = 1 }
@@ -1578,7 +1716,9 @@ fn emit_call(*u8 name, *P p, *u8 out, *CG cg) -> Val {
         }
         eat(p, K.KRParen)
     }
-    return emit_call_vals(out, cg, name, ab, aty, ac)
+    Val r = emit_call_vals(out, cg, name, ab, aty, ac)
+    cg->last_call_name = name
+    return r
 }
 
 fn emit_field_lv(*u8 out, *CG cg, i32 base_addr, *u8 base_ty, *u8 fname) -> XS {
@@ -1594,7 +1734,7 @@ fn emit_field_lv(*u8 out, *CG cg, i32 base_addr, *u8 base_ty, *u8 fname) -> XS {
     return xs_lv(a, ty_strip_prefix(fty))
 }
 fn xs_rval(*u8 out, *CG cg, XS x) -> Val {
-    if (x.mode == 0) { return Val { t: x.t, ty: ty_strip_prefix(x.ty) } }
+    if (x.mode == 0) { return Val { t: x.t, ty: x.ty } }
     return emit_load_typed(out, cg, x.addr, x.ty)
 }
 fn emit_var_base_xs(*u8 out, *CG cg, *u8 name) -> XS {
@@ -1651,6 +1791,7 @@ fn parse_primary_xs(*P p, *u8 out, *CG cg) -> XS {
     if (is_k(p, K.KIdent)) {
         if (tok_eq(p, "true")) { next_tok(p); return xs_val(emit_const_i64(out, cg, 1), "bool") }
         if (tok_eq(p, "false")) { next_tok(p); return xs_val(emit_const_i64(out, cg, 0), "bool") }
+        if (tok_eq(p, "null")) { next_tok(p); return xs_val(emit_const_i64(out, cg, 0), "?i64") }
         if (tok_eq(p, "sizeof") || tok_eq(p, "alignof")) {
             bool is_sz = tok_eq(p, "sizeof")
             next_tok(p)
@@ -1964,12 +2105,18 @@ fn parse_coalesce(*P p, *u8 out, *CG cg) -> Val {
         next_tok(p)
         if (!is_k(p, K.KQuestion)) { restore_p(p, save); break }
         next_tok(p)
+        bool bad_err = false
+        if (ty_is_err(left.ty)) {
+            cg_diag(cg, "E120", "`??` cannot handle a fallible `!T` value", "handle errors with `else` / `else err` instead")
+            bad_err = true
+        }
         Val right = parse_or(p, out, cg)
         i32 c = cg_newtmp(cg)
         emit_s(out, "  %t"); emit_int(out, c as i64); emit_s(out, " = icmp eq i64 %t"); emit_int(out, left.t as i64); emit_s(out, ", 0\n")
         i32 r = cg_newtmp(cg)
         emit_s(out, "  %t"); emit_int(out, r as i64); emit_s(out, " = select i1 %t"); emit_int(out, c as i64); emit_s(out, ", i64 %t"); emit_int(out, right.t as i64); emit_s(out, ", i64 %t"); emit_int(out, left.t as i64); emit_nl(out)
-        left = Val { t: r, ty: left.ty }
+        if (bad_err) { left = Val { t: r, ty: ty_strip_prefix(left.ty) } }
+        else { left = Val { t: r, ty: left.ty } }
     }
     return left
 }
@@ -1977,7 +2124,7 @@ fn emit_expr(*P p, *u8 out, *CG cg) -> Val { return parse_coalesce(p, out, cg) }
 
 
 fn emit_type_start(*P p, *u8 src, i64 n) -> bool {
-    if (is_k(p, K.KStar) || is_k(p, K.KLBrack)) { return true }
+    if (is_k(p, K.KStar) || is_k(p, K.KLBrack) || is_k(p, K.KQuestion) || is_k(p, K.KBang)) { return true }
     if (is_k(p, K.KIdent)) {
         *u8 nm = emit_copy_name(p)
         if (sem_is_type_name(nm)) { return true }
@@ -2193,6 +2340,16 @@ fn emit_block_or_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
 fn emit_optional_else_decl(*P p, *u8 out, *CG cg, *u8 name, *u8 ty, Val init, bool is_main) {
     next_tok(p) // else
     skip_nl(p)
+    *u8 bind = ""
+    P bs = save_p(p)
+    if (is_k(p, K.KIdent)) {
+        *u8 bn = emit_copy_name(p)
+        next_tok(p)
+        if (is_k(p, K.KLBrace)) { bind = bn } else { restore_p(p, bs) }
+    }
+    if (st.str_length(bind) > 0) {
+        cg_diag(cg, "E123", "optional `?T` values do not carry an error payload to bind in `else`", "use `else {{ ... }}` without a binding; only `!T` supports `else err {{ ... }}`")
+    }
     i32 ok = emit_cond_i1(out, cg, init)
     i32 ok_l = cg_newlbl(cg)
     i32 err_l = cg_newlbl(cg)
@@ -2201,10 +2358,54 @@ fn emit_optional_else_decl(*P p, *u8 out, *CG cg, *u8 name, *u8 ty, Val init, bo
     emit_s(out, "L"); emit_int(out, err_l as i64); emit_s(out, ":\n")
     cg_push_scope(cg)
     bool err_term = emit_block_or_stmt(p, out, cg, is_main)
-    if (err_term) { cg_discard_scope(cg) } else { cg_pop_scope_defers(out, cg, is_main) }
+    if (err_term) { cg_discard_scope(cg) } else {
+        cg_pop_scope_defers(out, cg, is_main)
+        cg_diag(cg, "E121", "`else` handler must exit the scope (use `return`, `break`, or `continue`)", "add an explicit `return`, `break`, or `continue` inside the handler")
+    }
     if (!err_term) { emit_s(out, "  br label %L"); emit_int(out, end_l as i64); emit_nl(out) }
     emit_s(out, "L"); emit_int(out, ok_l as i64); emit_s(out, ":\n")
     if (st.str_length(name) > 0) { emit_local_decl(out, cg, name, ty, 1, init) }
+    emit_s(out, "  br label %L"); emit_int(out, end_l as i64); emit_nl(out)
+    emit_s(out, "L"); emit_int(out, end_l as i64); emit_s(out, ":\n")
+}
+fn emit_fallible_else(*P p, *u8 out, *CG cg, i32 result, *u8 result_ty, *u8 name, *u8 ty, bool is_main) {
+    next_tok(p) // else
+    skip_nl(p)
+    *u8 bind = ""
+    P bs = save_p(p)
+    if (is_k(p, K.KIdent)) {
+        *u8 bn = emit_copy_name(p)
+        next_tok(p)
+        if (is_k(p, K.KLBrace)) { bind = bn } else { restore_p(p, bs) }
+    }
+    *u8 inner = ty_strip_prefix(result_ty)
+    i32 okv = emit_load_i64_off(out, cg, result, 0)
+    i32 okc = cg_newtmp(cg)
+    emit_s(out, "  %t"); emit_int(out, okc as i64); emit_s(out, " = icmp ne i64 %t"); emit_int(out, okv as i64); emit_s(out, ", 0\n")
+    i32 ok_l = cg_newlbl(cg)
+    i32 err_l = cg_newlbl(cg)
+    i32 end_l = cg_newlbl(cg)
+    emit_s(out, "  br i1 %t"); emit_int(out, okc as i64); emit_s(out, ", label %L"); emit_int(out, ok_l as i64); emit_s(out, ", label %L"); emit_int(out, err_l as i64); emit_nl(out)
+    emit_s(out, "L"); emit_int(out, err_l as i64); emit_s(out, ":\n")
+    cg_push_scope(cg)
+    if (st.str_length(bind) > 0) {
+        Val ev = emit_error_val_from_result(out, cg, result)
+        emit_local_decl(out, cg, bind, "Error", 1, ev)
+    }
+    bool err_term = emit_block_or_stmt(p, out, cg, is_main)
+    if (err_term) { cg_discard_scope(cg) } else {
+        cg_pop_scope_defers(out, cg, is_main)
+        cg_diag(cg, "E121", "`else` handler must exit the scope (use `return`, `break`, `continue`, or `fail`)", "add an explicit `return`, `break`, `continue`, or `fail` inside the handler")
+    }
+    if (!err_term) { emit_s(out, "  br label %L"); emit_int(out, end_l as i64); emit_nl(out) }
+    emit_s(out, "L"); emit_int(out, ok_l as i64); emit_s(out, ":\n")
+    if (st.str_length(name) > 0 && !st.str_equal(inner, "void")) {
+        i32 va = emit_add_i64_const(out, cg, result, 24)
+        Val vv = emit_load_typed(out, cg, va, inner)
+        *u8 dty = ty_strip_prefix(ty)
+        if (st.str_length(dty) == 0) { dty = inner }
+        emit_local_decl(out, cg, name, dty, 1, vv)
+    }
     emit_s(out, "  br label %L"); emit_int(out, end_l as i64); emit_nl(out)
     emit_s(out, "L"); emit_int(out, end_l as i64); emit_s(out, ":\n")
 }
@@ -2222,7 +2423,9 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
                 emit_print_string_lit(p->text, p->len, out, cg)
                 next_tok(p)
             } else {
+                cg->last_call_name = ""
                 Val v = emit_expr(p, out, cg)
+                if (ty_is_err(v.ty)) { cg_diag_unhandled(cg, v.ty) }
                 emit_print_val(out, cg, v)
             }
             if (eat(p, K.KComma)) { more = true } else { more = false }
@@ -2234,13 +2437,30 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
     if (is_ident(p, "return")) {
         next_tok(p)
         bool has_val = !is_k(p, K.KNl) && !is_k(p, K.KRBrace) && !is_k(p, K.KSemi) && !is_k(p, K.KEof)
-        if (!has_val) {
+        if (cg->cur_fallible) {
+            *u8 inner = ty_strip_prefix(cg->cur_ret)
+            Val v = val_zero()
+            if (has_val) {
+                cg->last_call_name = ""
+                v = emit_expr(p, out, cg)
+                if (ty_is_err(v.ty)) { cg_diag_unhandled(cg, v.ty) }
+            }
+            emit_err_header_ok(out, cg, cg->err_addr)
+            if (!st.str_equal(inner, "void")) {
+                if (!has_val) { v = Val { t: emit_const_i64(out, cg, 0), ty: inner } }
+                emit_err_store_value(out, cg, cg->err_addr, inner, v)
+            }
+            cg_emit_all_defers(out, cg, is_main)
+            emit_s(out, "  ret void\n")
+        } else if (!has_val) {
             cg_emit_all_defers(out, cg, is_main)
             if (is_main) { emit_s(out, "  ret i32 0\n") }
             else if (cg->cur_sret) { emit_s(out, "  ret void\n") }
             else { emit_s(out, "  ret i64 0\n") }
         } else {
+            cg->last_call_name = ""
             Val v = emit_expr(p, out, cg)
+            if (ty_is_err(v.ty)) { cg_diag_unhandled(cg, v.ty) }
             if (is_main) {
                 i32 t = cg_newtmp(cg)
                 emit_s(out, "  %t"); emit_int(out, t as i64); emit_s(out, " = trunc i64 %t"); emit_int(out, v.t as i64); emit_s(out, " to i32\n")
@@ -2256,6 +2476,54 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
                 emit_s(out, "  ret i64 %t"); emit_int(out, v.t as i64); emit_nl(out)
             }
         }
+        eat(p, K.KSemi)
+        return true
+    }
+    if (is_ident(p, "fail")) {
+        next_tok(p)
+        cg->last_call_name = ""
+        Val ev = emit_expr(p, out, cg)
+        *u8 rt = cg->cur_ret
+        if (!ty_is_err(rt)) {
+            if (ty_is_opt(rt)) {
+                cg_diag(cg, "E122", "`fail` cannot be used in an optional function returning `?T`", "use `return null` for optionals, or change the return type to `!T` for errors")
+            } else {
+                cg_diag(cg, "E122", "`fail` can only be used in a function returning `!T`", "mark the function as fallible, e.g. `-> !i32` or `-> !void`")
+            }
+            cg_emit_all_defers(out, cg, is_main)
+            if (is_main) { emit_s(out, "  ret i32 0\n") }
+            else if (cg->cur_sret) { emit_s(out, "  ret void\n") }
+            else { emit_s(out, "  ret i64 0\n") }
+            eat(p, K.KSemi)
+            return true
+        }
+        *u8 inner = ty_strip_prefix(rt)
+        *u8 ety = ty_strip_prefix(ev.ty)
+        i32 code_val = 0
+        i32 msg_val = 0
+        if (st.str_equal(ety, "Error")) {
+            Val cv = emit_load_typed(out, cg, ev.t, "i32")
+            i32 ma = emit_add_i64_const(out, cg, ev.t, 8)
+            Val mv = emit_load_typed(out, cg, ma, "str")
+            code_val = cv.t
+            msg_val = mv.t
+        } else if (is_int_ty(ety) && !st.str_equal(ety, "bool")) {
+            code_val = ev.t
+            msg_val = emit_string_lit(out, cg, "error", 5)
+        } else {
+            if (is_struct_name(cg->src, cg->src_n, ety) || is_enum_name(cg->src, cg->src_n, ety)) {
+                *u8 fm = str_cat2("`fail` expects an `Error` value or an integer code, found `", ety)
+                fm = str_cat2(fm, "`")
+                cg_diag(cg, "E122", fm, "construct one with `Error {{ code: ..., message: ... }}`")
+            } else {
+                cg_diag(cg, "E122", "`fail` expects an `Error` value or an integer code", "`fail` accepts an `Error {{ code, message }}` value or an `i32` error code")
+            }
+            code_val = emit_const_i64(out, cg, 0)
+            msg_val = emit_string_lit(out, cg, "error", 5)
+        }
+        emit_err_header_fail(out, cg, cg->err_addr, code_val, msg_val)
+        cg_emit_all_defers(out, cg, is_main)
+        emit_s(out, "  ret void\n")
         eat(p, K.KSemi)
         return true
     }
@@ -2494,14 +2762,24 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
         bool has_init = false
         Val init = val_zero()
         if (eat(p, K.KEq)) {
+            cg->last_call_name = ""
             init = emit_expr(p, out, cg)
             has_init = true
             if (!typed) { ty = init.ty }
         }
         if (has_init && is_ident(p, "else")) {
-            emit_optional_else_decl(p, out, cg, name, ty, init, is_main)
+            if (ty_is_err(init.ty)) {
+                emit_fallible_else(p, out, cg, init.t, init.ty, name, ty, is_main)
+            } else {
+                emit_optional_else_decl(p, out, cg, name, ty, init, is_main)
+            }
             eat(p, K.KSemi)
             return false
+        }
+        if (has_init && ty_is_err(init.ty)) {
+            cg_diag_unhandled(cg, init.ty)
+            init = val_zero()
+            if (!typed) { ty = "i64" }
         }
         if (st.str_length(name) > 0) {
             if (has_init) { emit_local_decl(out, cg, name, ty, 1, init) }
@@ -2517,15 +2795,24 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
         bool has_init = false
         Val init = val_zero()
         if (eat(p, K.KEq)) {
+            cg->last_call_name = ""
             init = emit_expr(p, out, cg)
             has_init = true
         } else if (eat(p, K.KSemi)) {
             has_init = false
         }
         if (has_init && is_ident(p, "else")) {
-            emit_optional_else_decl(p, out, cg, name, ty, init, is_main)
+            if (ty_is_err(init.ty)) {
+                emit_fallible_else(p, out, cg, init.t, init.ty, name, ty, is_main)
+            } else {
+                emit_optional_else_decl(p, out, cg, name, ty, init, is_main)
+            }
             eat(p, K.KSemi)
             return false
+        }
+        if (has_init && ty_is_err(init.ty)) {
+            cg_diag_unhandled(cg, init.ty)
+            init = val_zero()
         }
         if (st.str_length(name) > 0) {
             if (has_init) { emit_local_decl(out, cg, name, ty, 1, init) }
@@ -2564,6 +2851,7 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
         eat(p, K.KSemi)
         return false
     }
+    cg->last_call_name = ""
     XS lv = parse_unary_xs(p, out, cg)
     if (is_k(p, K.KEq) || is_k(p, K.KPlusEq) || is_k(p, K.KMinusEq) || is_k(p, K.KStarEq) || is_k(p, K.KSlashEq) || is_k(p, K.KPercentEq)) {
         i32 op = p->kind
@@ -2582,6 +2870,18 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
     while (is_ident(p, "as")) {
         next_tok(p)
         parse_type_str(p)
+    }
+    if (is_ident(p, "else")) {
+        if (ty_is_err(lv.ty)) {
+            Val rv = xs_rval(out, cg, lv)
+            emit_fallible_else(p, out, cg, rv.t, rv.ty, "", "", is_main)
+        }
+        eat(p, K.KSemi)
+        return false
+    }
+    if (ty_is_err(lv.ty)) {
+        Val rv = xs_rval(out, cg, lv)
+        cg_diag_unhandled(cg, rv.ty)
     }
     eat(p, K.KSemi)
     return false
@@ -2877,14 +3177,18 @@ fn emit_function_buf(*P p, *u8 out, *CG cg) {
     *u8 ret = "void"
     if (is_k(p, K.KArrow)) { next_tok(p); ret = parse_type_str(p) }
     bool is_main = st.str_equal(fname, "main")
+    bool fallible = ty_is_err(ret)
     bool sret = false
-    if (!is_main && ty_is_inline_agg(cg->src, cg->src_n, ret)) { sret = true }
+    if (!is_main && (fallible || ty_is_inline_agg(cg->src, cg->src_n, ret))) { sret = true }
     cg->tmp = 0
     cg->lbl = 0
     cg->cur_ret = ret
     cg->cur_is_main = is_main
     cg->cur_sret = sret
+    cg->cur_fallible = fallible
     cg->sret_addr = 0
+    cg->err_addr = 0
+    cg->last_call_name = ""
     cg->defs_n = 0
     cg->scope_depth = 0
     cg->loop_scope_n = 0
@@ -2910,6 +3214,7 @@ fn emit_function_buf(*P p, *u8 out, *CG cg) {
         i32 st = cg_newtmp(cg)
         emit_s(out, "  %t"); emit_int(out, st as i64); emit_s(out, " = ptrtoint ptr %sret to i64\n")
         cg->sret_addr = st
+        if (fallible) { cg->err_addr = st }
     }
     restore_p(p, params_at)
     if (is_main) {
@@ -2961,10 +3266,28 @@ fn emit_function_buf(*P p, *u8 out, *CG cg) {
     }
     if (is_k(p, K.KRBrace)) { next_tok(p) }
     if (!term) {
-        cg_emit_all_defers(out, cg, is_main)
-        if (is_main) { emit_s(out, "  ret i32 0\n") }
-        else if (sret) { emit_s(out, "  ret void\n") }
-        else { emit_s(out, "  ret i64 0\n") }
+        if (fallible) {
+            *u8 inner = ty_strip_prefix(ret)
+            emit_err_header_ok(out, cg, cg->err_addr)
+            if (!st.str_equal(inner, "void")) {
+                Val zv = Val { t: emit_const_i64(out, cg, 0), ty: inner }
+                if (ty_is_inline_agg(cg->src, cg->src_n, inner)) {
+                    i64 zsz = type_size(cg->src, cg->src_n, inner)
+                    i64 zal = type_align(cg->src, cg->src_n, inner)
+                    i32 zaddr = emit_alloca_frame(out, cg, zsz, zal)
+                    emit_memset(out, cg, zaddr, zsz, 0)
+                    zv = Val { t: zaddr, ty: inner }
+                }
+                emit_err_store_value(out, cg, cg->err_addr, inner, zv)
+            }
+            cg_emit_all_defers(out, cg, is_main)
+            emit_s(out, "  ret void\n")
+        } else {
+            cg_emit_all_defers(out, cg, is_main)
+            if (is_main) { emit_s(out, "  ret i32 0\n") }
+            else if (sret) { emit_s(out, "  ret void\n") }
+            else { emit_s(out, "  ret i64 0\n") }
+        }
     }
     emit_s(out, "}}\n")
 }
@@ -4267,7 +4590,7 @@ fn main() -> i32 {
     *i64 cont_stk = alloc(8 * 64) as *i64
     *DefEntry defs_buf = alloc(sizeof(DefEntry) * 256) as *DefEntry
     *i64 loop_scope_stk = alloc(8 * 64) as *i64
-    CG cg = CG { tmp: 0, lbl: 0, stri: 0, last_ptr: false, src: src, src_n: src_n, locals: locals_buf, locals_cap: 4096, locals_len: 0, ltypes: ltypes_buf, ltypes_cap: 8192, ltypes_len: 0, strf: gl, fnbuf: fn_path, brk_stk: brk_stk, brk_n: 0, cont_stk: cont_stk, cont_n: 0, cur_ret: "void", cur_is_main: false, sret_addr: 0, cur_sret: false, defs: defs_buf, defs_n: 0, defs_cap: 256, scope_depth: 0, loop_scope_stk: loop_scope_stk, loop_scope_n: 0 }
+    CG cg = CG { tmp: 0, lbl: 0, stri: 0, last_ptr: false, src: src, src_n: src_n, locals: locals_buf, locals_cap: 4096, locals_len: 0, ltypes: ltypes_buf, ltypes_cap: 8192, ltypes_len: 0, strf: gl, fnbuf: fn_path, brk_stk: brk_stk, brk_n: 0, cont_stk: cont_stk, cont_n: 0, cur_ret: "void", cur_is_main: false, sret_addr: 0, cur_sret: false, cur_fallible: false, err_addr: 0, diag_err: 0, last_call_name: "", defs: defs_buf, defs_n: 0, defs_cap: 256, scope_depth: 0, loop_scope_stk: loop_scope_stk, loop_scope_n: 0 }
     P q = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
     next_tok(&q)
     skip_nl(&q)
@@ -4290,6 +4613,12 @@ fn main() -> i32 {
 
     fclose(gl)
     fclose(bd)
+    if (cg.diag_err != 0) {
+        remove(gl_path)
+        remove(bd_path)
+        remove(fn_path)
+        return 1
+    }
 
     *u8 out = fopen(ll_path, "wb")
     *u8 g1 = fopen(gl_path, "rb")

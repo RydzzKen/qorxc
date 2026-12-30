@@ -1586,6 +1586,149 @@ hs_f1_core="$("$tmpdir/hs_f1_core" 2>&1)"
 assert_eq "selfhost F1 defer/optional else" "$(printf '42\nbody\ninner\nstep\nstep\nstep\nstep\n2\n42\nnone\nouter')" "$hs_f1_core"
 pass "selfhost core language parity"
 
+echo "== selfhost error model parity (M8d5-F2) =="
+# M8d5-F2: selfhost parity for !T/?T handlers, Error payloads, fail/propagation,
+# defer-on-failure, !void, and E120-E123 diagnostics.
+cat > "$tmpdir/hs_f2_errfull.qrx" << 'Q'
+fn open(bool ok) -> !i32 {
+    defer println "cleanup"
+    if (!ok) {
+        fail Error { code: 7, message: "boom" }
+    }
+    return 42
+}
+
+fn wrap(bool ok) -> !i32 {
+    i32 v = open(ok) else err {
+        println "wrapped"
+        fail err
+    }
+    return v
+}
+
+fn main() -> i32 {
+    i32 v = wrap(true) else {
+        println "unexpected"
+        return 1
+    }
+    println v
+    i32 w = wrap(false) else err {
+        println err.code
+        println err.message
+        return 0
+    }
+    println w
+    return 1
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f2_errfull.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f2_errfull_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5f2_errfull.log 2>&1
+hs_f2_errfull="$("$tmpdir/hs_f2_errfull_out" 2>&1)"
+assert_eq "selfhost F2 error payload + propagation + defers" "$(printf 'cleanup\n42\ncleanup\nwrapped\n7\nboom')" "$hs_f2_errfull"
+
+cat > "$tmpdir/hs_f2_errvoid.qrx" << 'Q'
+fn check(bool ok) -> !void {
+    if (!ok) {
+        fail Error { code: 9, message: "bad check" }
+    }
+    println "check ok"
+}
+
+fn main() -> i32 {
+    check(true) else err {
+        println err.code
+        return 1
+    }
+    check(false) else err {
+        println err.code
+        println err.message
+        return 0
+    }
+    return 2
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f2_errvoid.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f2_errvoid_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5f2_errvoid.log 2>&1
+hs_f2_errvoid="$("$tmpdir/hs_f2_errvoid_out" 2>&1)"
+assert_eq "selfhost F2 !void call handling" "$(printf 'check ok\n9\nbad check')" "$hs_f2_errvoid"
+
+cat > "$tmpdir/hs_f2_errunhandled.qrx" << 'Q'
+fn f() -> !i32 {
+    fail 1
+}
+
+fn main() -> i32 {
+    i32 x = f()
+    return 0
+}
+Q
+set +e
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f2_errunhandled.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f2_errunhandled_out" "$tmpdir/qorxselfc" >"$tmpdir/hs_f2_errunhandled.out" 2>"$tmpdir/hs_f2_errunhandled.err"
+hs_f2_errunhandled_code=$?
+set -e
+[ "$hs_f2_errunhandled_code" -ne 0 ] || fail "selfhost unhandled !T should fail"
+grep -q "E120" "$tmpdir/hs_f2_errunhandled.err" || fail "selfhost unhandled !T reports E120"
+grep -q "must be handled with \`else\`" "$tmpdir/hs_f2_errunhandled.err" || fail "selfhost unhandled !T explains else"
+grep -q "else err" "$tmpdir/hs_f2_errunhandled.err" || fail "selfhost unhandled !T help shows binding form"
+pass "selfhost unhandled !T informative error"
+
+cat > "$tmpdir/hs_f2_errnoexit.qrx" << 'Q'
+fn f() -> !i32 {
+    fail 1
+}
+
+fn main() -> i32 {
+    i32 x = f() else {
+        println "ignored"
+    }
+    return 0
+}
+Q
+set +e
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f2_errnoexit.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f2_errnoexit_out" "$tmpdir/qorxselfc" >"$tmpdir/hs_f2_errnoexit.out" 2>"$tmpdir/hs_f2_errnoexit.err"
+hs_f2_errnoexit_code=$?
+set -e
+[ "$hs_f2_errnoexit_code" -ne 0 ] || fail "selfhost handler without exit should fail"
+grep -q "E121" "$tmpdir/hs_f2_errnoexit.err" || fail "selfhost handler without exit reports E121"
+grep -q "must exit the scope" "$tmpdir/hs_f2_errnoexit.err" || fail "selfhost handler diagnostic explains exit requirement"
+pass "selfhost else handler must exit informative error"
+
+cat > "$tmpdir/hs_f2_errfailnormal.qrx" << 'Q'
+fn main() -> i32 {
+    fail 1
+}
+Q
+set +e
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f2_errfailnormal.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f2_errfailnormal_out" "$tmpdir/qorxselfc" >"$tmpdir/hs_f2_errfailnormal.out" 2>"$tmpdir/hs_f2_errfailnormal.err"
+hs_f2_errfailnormal_code=$?
+set -e
+[ "$hs_f2_errfailnormal_code" -ne 0 ] || fail "selfhost fail in non-fallible function should fail"
+grep -q "E122" "$tmpdir/hs_f2_errfailnormal.err" || fail "selfhost fail outside !T reports E122"
+grep -q "returning \`!T\`" "$tmpdir/hs_f2_errfailnormal.err" || fail "selfhost fail diagnostic mentions !T return"
+grep -q -- "-> !i32" "$tmpdir/hs_f2_errfailnormal.err" || fail "selfhost fail diagnostic shows !T help"
+pass "selfhost fail outside !T informative error"
+
+cat > "$tmpdir/hs_f2_erroptbind.qrx" << 'Q'
+fn f() -> ?i32 {
+    return null
+}
+
+fn main() -> i32 {
+    i32 x = f() else err {
+        return 1
+    }
+    return 0
+}
+Q
+set +e
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f2_erroptbind.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f2_erroptbind_out" "$tmpdir/qorxselfc" >"$tmpdir/hs_f2_erroptbind.out" 2>"$tmpdir/hs_f2_erroptbind.err"
+hs_f2_erroptbind_code=$?
+set -e
+[ "$hs_f2_erroptbind_code" -ne 0 ] || fail "selfhost binding error on optional should fail"
+grep -q "E123" "$tmpdir/hs_f2_erroptbind.err" || fail "selfhost else err on optional reports E123"
+grep -q "optional \`?T\`" "$tmpdir/hs_f2_erroptbind.err" || fail "selfhost optional binding diagnostic explains ?T"
+grep -q "only \`!T\` supports" "$tmpdir/hs_f2_erroptbind.err" || fail "selfhost optional binding help mentions !T"
+pass "selfhost optional cannot bind error payload"
+pass "selfhost error model parity"
+
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
   cargo test --quiet -- --nocapture >/dev/null
