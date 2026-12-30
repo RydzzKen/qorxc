@@ -198,7 +198,7 @@ fn emit_copy_name(*P p) -> *u8 {
     *endp = 0
     return b
 }
-struct CG { i32 tmp; i32 lbl; i32 stri; bool last_ptr; *u8 src; i64 src_n; *u8 locals; i64 locals_cap; i64 locals_len; *u8 ltypes; i64 ltypes_cap; i64 ltypes_len; *u8 strf; *u8 cur_ret; bool cur_is_main; i32 sret_addr; bool cur_sret; }
+struct CG { i32 tmp; i32 lbl; i32 stri; bool last_ptr; *u8 src; i64 src_n; *u8 locals; i64 locals_cap; i64 locals_len; *u8 ltypes; i64 ltypes_cap; i64 ltypes_len; *u8 strf; *u8 fnbuf; *u8 cur_ret; bool cur_is_main; i32 sret_addr; bool cur_sret; }
 struct Val { i32 t; *u8 ty; }
 struct XS { i32 t; i32 addr; *u8 ty; i32 mode; }
 
@@ -2432,7 +2432,103 @@ fn emit_globals(*u8 src, i64 src_n, *u8 out) {
     }
 }
 
+fn fn_line_end(*u8 buf, i64 pos, i64 n) -> i64 {
+    i64 i = pos
+    bool done = false
+    while (i < n && !done) {
+        *u8 c = (buf as i64 + i) as *u8
+        if (*c == 10) { done = true } else { i = i + 1 }
+    }
+    if (done) { return i + 1 }
+    return n
+}
+fn fn_line_has_prefix(*u8 buf, i64 start, i64 end, *u8 pfx) -> bool {
+    i64 pn = st.str_length(pfx)
+    if (start + pn > end) { return false }
+    i64 i = 0
+    while (i < pn) {
+        *u8 a = (buf as i64 + start + i) as *u8
+        *u8 b = (pfx as i64 + i) as *u8
+        if (*a != *b) { return false }
+        i = i + 1
+    }
+    return true
+}
+fn fn_line_has_substr(*u8 buf, i64 start, i64 end, *u8 needle) -> bool {
+    i64 nn = st.str_length(needle)
+    if (nn == 0) { return true }
+    i64 i = start
+    while (i + nn <= end) {
+        bool ok = true
+        i64 j = 0
+        while (j < nn) {
+            *u8 a = (buf as i64 + i + j) as *u8
+            *u8 b = (needle as i64 + j) as *u8
+            if (*a != *b) { ok = false }
+            j = j + 1
+        }
+        if (ok) { return true }
+        i = i + 1
+    }
+    return false
+}
+fn fn_line_is_local_alloca(*u8 buf, i64 start, i64 end) -> bool {
+    if (end - start < 5) { return false }
+    if (!fn_line_has_prefix(buf, start, end, "  %v.")) { return false }
+    return fn_line_has_substr(buf, start, end, " = alloca ")
+}
+fn emit_function_flush(*u8 out, *u8 path) {
+    *u8 f = fopen(path, "rb")
+    if (f == 0 as *u8) { println "error: cannot read fn buffer"; return }
+    fseek(f, 0, 2)
+    i64 sz = ftell(f)
+    fseek(f, 0, 0)
+    if (sz < 0) { sz = 0 }
+    *u8 buf = alloc(sz + 1)
+    i64 rn = fread(buf, 1, sz, f)
+    fclose(f)
+    i64 n = rn
+    if (n < 0) { n = 0 }
+    i64 pos1 = 0
+    i64 entry_end = 0
+    while (pos1 < n && entry_end == 0) {
+        i64 le1 = fn_line_end(buf, pos1, n)
+        if (fn_line_has_prefix(buf, pos1, le1, "entry:")) { entry_end = le1 }
+        pos1 = le1
+    }
+    if (entry_end == 0) {
+        fwrite(buf, 1, n, out)
+        return
+    }
+    fwrite(buf, 1, entry_end, out)
+    i64 pos2 = entry_end
+    while (pos2 < n) {
+        i64 le2 = fn_line_end(buf, pos2, n)
+        if (fn_line_is_local_alloca(buf, pos2, le2)) {
+            fwrite((buf as i64 + pos2) as *u8, 1, le2 - pos2, out)
+        }
+        pos2 = le2
+    }
+    i64 pos3 = entry_end
+    while (pos3 < n) {
+        i64 le3 = fn_line_end(buf, pos3, n)
+        if (!fn_line_is_local_alloca(buf, pos3, le3)) {
+            fwrite((buf as i64 + pos3) as *u8, 1, le3 - pos3, out)
+        }
+        pos3 = le3
+    }
+}
 fn emit_function(*P p, *u8 out, *CG cg) {
+    *u8 fb = fopen(cg->fnbuf, "wb")
+    if (fb == 0 as *u8) {
+        emit_function_buf(p, out, cg)
+        return
+    }
+    emit_function_buf(p, fb, cg)
+    fclose(fb)
+    emit_function_flush(out, cg->fnbuf)
+}
+fn emit_function_buf(*P p, *u8 out, *CG cg) {
     next_tok(p)
     if (!is_k(p, K.KIdent)) { return }
     *u8 fname = emit_copy_name(p)
@@ -3804,6 +3900,7 @@ fn main() -> i32 {
     *u8 ll_path = m8_path_ll(outbin)
     *u8 gl_path = str_cat2(ll_path, ".gl.tmp")
     *u8 bd_path = str_cat2(ll_path, ".bd.tmp")
+    *u8 fn_path = str_cat2(ll_path, ".fn.tmp")
     *u8 gl = fopen(gl_path, "wb")
     *u8 bd = fopen(bd_path, "wb")
     if (gl == 0 as *u8 || bd == 0 as *u8) { println "error: cannot create temp files"; return 1 }
@@ -3834,7 +3931,7 @@ fn main() -> i32 {
     *locals_buf = 0
     *u8 ltypes_buf = alloc(8192)
     *ltypes_buf = 0
-    CG cg = CG { tmp: 0, lbl: 0, stri: 0, last_ptr: false, src: src, src_n: src_n, locals: locals_buf, locals_cap: 4096, locals_len: 0, ltypes: ltypes_buf, ltypes_cap: 8192, ltypes_len: 0, strf: gl, cur_ret: "void", cur_is_main: false, sret_addr: 0, cur_sret: false }
+    CG cg = CG { tmp: 0, lbl: 0, stri: 0, last_ptr: false, src: src, src_n: src_n, locals: locals_buf, locals_cap: 4096, locals_len: 0, ltypes: ltypes_buf, ltypes_cap: 8192, ltypes_len: 0, strf: gl, fnbuf: fn_path, cur_ret: "void", cur_is_main: false, sret_addr: 0, cur_sret: false }
     P q = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
     next_tok(&q)
     skip_nl(&q)
@@ -3870,6 +3967,7 @@ fn main() -> i32 {
     fclose(g1); fclose(b1); fclose(out)
     remove(gl_path)
     remove(bd_path)
+    remove(fn_path)
 
     if (emit_llvm) {
         println "== OK =="
