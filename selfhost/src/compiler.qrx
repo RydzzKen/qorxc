@@ -153,10 +153,16 @@ fn escaped_len(*u8 text, i64 len) -> i64 {
     while (i < len) {
         *u8 q = (text as i64 + i) as *u8
         u8 c = *q
-        if (c == 92 && i + 1 < len) {
+        if (c == 123 && i + 1 < len) {
+            *u8 q2 = (text as i64 + i + 1) as *u8
+            if (*q2 == 123) { i = i + 2; n = n + 1 } else { i = i + 1; n = n + 1 }
+        } else if (c == 125 && i + 1 < len) {
+            *u8 q2 = (text as i64 + i + 1) as *u8
+            if (*q2 == 125) { i = i + 2; n = n + 1 } else { i = i + 1; n = n + 1 }
+        } else if (c == 92 && i + 1 < len) {
             *u8 q2 = (text as i64 + i + 1) as *u8
             u8 e = *q2
-            if (e == 110 || e == 116 || e == 34 || e == 92 || e == 48) { i = i + 2; n = n + 1 }
+            if (e == 110 || e == 116 || e == 114 || e == 34 || e == 92 || e == 48) { i = i + 2; n = n + 1 }
             else { i = i + 1; n = n + 1 }
         } else { i = i + 1; n = n + 1 }
     }
@@ -167,11 +173,18 @@ fn emit_escaped(*u8 out, *u8 text, i64 len) {
     while (i < len) {
         *u8 q = (text as i64 + i) as *u8
         u8 c = *q
-        if (c == 92 && i + 1 < len) {
+        if (c == 123 && i + 1 < len) {
+            *u8 q2 = (text as i64 + i + 1) as *u8
+            if (*q2 == 123) { fwrite(q, 1, 1, out); i = i + 2 } else { fwrite(q, 1, 1, out); i = i + 1 }
+        } else if (c == 125 && i + 1 < len) {
+            *u8 q2 = (text as i64 + i + 1) as *u8
+            if (*q2 == 125) { fwrite(q, 1, 1, out); i = i + 2 } else { fwrite(q, 1, 1, out); i = i + 1 }
+        } else if (c == 92 && i + 1 < len) {
             *u8 q2 = (text as i64 + i + 1) as *u8
             u8 n = *q2
             if (n == 110) { emit_s(out, "\\0A"); i = i + 2 }
             else if (n == 116) { emit_s(out, "\\09"); i = i + 2 }
+            else if (n == 114) { emit_s(out, "\\0D"); i = i + 2 }
             else if (n == 34) { emit_s(out, "\\22"); i = i + 2 }
             else if (n == 92) { emit_s(out, "\\5C"); i = i + 2 }
             else if (n == 48) { emit_s(out, "\\00"); i = i + 2 }
@@ -198,7 +211,7 @@ fn emit_copy_name(*P p) -> *u8 {
     *endp = 0
     return b
 }
-struct CG { i32 tmp; i32 lbl; i32 stri; bool last_ptr; *u8 src; i64 src_n; *u8 locals; i64 locals_cap; i64 locals_len; *u8 ltypes; i64 ltypes_cap; i64 ltypes_len; *u8 strf; *u8 fnbuf; *u8 cur_ret; bool cur_is_main; i32 sret_addr; bool cur_sret; }
+struct CG { i32 tmp; i32 lbl; i32 stri; bool last_ptr; *u8 src; i64 src_n; *u8 locals; i64 locals_cap; i64 locals_len; *u8 ltypes; i64 ltypes_cap; i64 ltypes_len; *u8 strf; *u8 fnbuf; *i64 brk_stk; i64 brk_n; *i64 cont_stk; i64 cont_n; *u8 cur_ret; bool cur_is_main; i32 sret_addr; bool cur_sret; }
 struct Val { i32 t; *u8 ty; }
 struct XS { i32 t; i32 addr; *u8 ty; i32 mode; }
 
@@ -512,7 +525,16 @@ fn skip_to_rbrace(*P p) {
     }
 }
 
+fn ty_is_builtin_name(*u8 t) -> bool {
+    if (ty_first(t) == 42 || ty_first(t) == 91) { return true }
+    if (st.str_equal(t, "void") || st.str_equal(t, "bool") || st.str_equal(t, "str")) { return true }
+    if (st.str_equal(t, "i8") || st.str_equal(t, "u8") || st.str_equal(t, "i16") || st.str_equal(t, "u16")) { return true }
+    if (st.str_equal(t, "i32") || st.str_equal(t, "u32") || st.str_equal(t, "i64") || st.str_equal(t, "u64")) { return true }
+    if (st.str_equal(t, "isize") || st.str_equal(t, "usize")) { return true }
+    return false
+}
 fn is_struct_name(*u8 src, i64 src_n, *u8 sname) -> bool {
+    if (ty_is_builtin_name(sname)) { return false }
     P q = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
     next_tok(&q)
     while (!is_k(&q, K.KEof)) {
@@ -524,6 +546,7 @@ fn is_struct_name(*u8 src, i64 src_n, *u8 sname) -> bool {
     return false
 }
 fn is_enum_name(*u8 src, i64 src_n, *u8 ename) -> bool {
+    if (ty_is_builtin_name(ename)) { return false }
     P q = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
     next_tok(&q)
     while (!is_k(&q, K.KEof)) {
@@ -740,6 +763,7 @@ fn struct_field_lookup(*u8 src, i64 src_n, *u8 sname, *u8 fname, *i32 out_idx, *
                 i32 idx = 0
                 while (!is_k(&q, K.KRBrace) && !is_k(&q, K.KEof)) {
                     skip_nl(&q)
+                    while (is_k(&q, K.KSemi)) { next_tok(&q); skip_nl(&q) }
                     if (is_k(&q, K.KRBrace)) { break }
                     *u8 fty = parse_type_str(&q)
                     if (is_k(&q, K.KIdent)) {
@@ -752,6 +776,7 @@ fn struct_field_lookup(*u8 src, i64 src_n, *u8 sname, *u8 fname, *i32 out_idx, *
                         }
                         idx = idx + 1
                     } else { next_tok(&q) }
+                    eat(&q, K.KSemi)
                     skip_nl(&q)
                 }
                 eat(&q, K.KRBrace)
@@ -778,25 +803,27 @@ fn struct_field_info(*u8 src, i64 src_n, *u8 sname, *u8 fname, *i64 out_off, *i3
                 i32 idx = 0
                 while (!is_k(&q, K.KRBrace) && !is_k(&q, K.KEof)) {
                     skip_nl(&q)
+                    while (is_k(&q, K.KSemi)) { next_tok(&q); skip_nl(&q) }
                     if (is_k(&q, K.KRBrace)) { break }
                     *u8 fty = parse_type_str(&q)
                     *u8 fn = ""
                     bool have_name = false
                     if (is_k(&q, K.KIdent)) { fn = emit_copy_name(&q); next_tok(&q); have_name = true }
-                    if (m && have_name && st.str_equal(fn, fname)) {
-                        *out_off = off
-                        *out_idx = idx
-                        *out_found = true
-                        return fty
-                    }
                     if (m && have_name) {
                         i64 a = type_align(src, src_n, fty)
-                        i64 sz = type_size(src, src_n, fty)
                         if (a > 0 && off % a != 0) { off = off + (a - (off % a)) }
+                        if (st.str_equal(fn, fname)) {
+                            *out_off = off
+                            *out_idx = idx
+                            *out_found = true
+                            return fty
+                        }
+                        i64 sz = type_size(src, src_n, fty)
                         off = off + sz
                         idx = idx + 1
                     }
                     if (!have_name) { next_tok(&q) }
+                    eat(&q, K.KSemi)
                     skip_nl(&q)
                 }
                 eat(&q, K.KRBrace)
@@ -820,6 +847,7 @@ fn struct_layout(*u8 src, i64 src_n, *u8 sname, *i64 out_align) -> i64 {
                 skip_nl(&q)
                 while (!is_k(&q, K.KRBrace) && !is_k(&q, K.KEof)) {
                     skip_nl(&q)
+                    while (is_k(&q, K.KSemi)) { next_tok(&q); skip_nl(&q) }
                     if (is_k(&q, K.KRBrace)) { break }
                     *u8 fty = parse_type_str(&q)
                     if (is_k(&q, K.KIdent)) { next_tok(&q) }
@@ -830,6 +858,7 @@ fn struct_layout(*u8 src, i64 src_n, *u8 sname, *i64 out_align) -> i64 {
                         if (a > 0 && off % a != 0) { off = off + (a - (off % a)) }
                         off = off + sz
                     }
+                    eat(&q, K.KSemi)
                     skip_nl(&q)
                 }
                 eat(&q, K.KRBrace)
@@ -1265,17 +1294,11 @@ fn emit_local_decl(*u8 out, *CG cg, *u8 name, *u8 ty, i32 has_init, Val init) {
     bool agg = ty_is_inline_agg(cg->src, cg->src_n, t)
     if (existing) {
         if (agg) {
-            i32 addr = 0
-            if (same_ty) {
-                addr = cg_newtmp(cg)
-                emit_s(out, "  %t"); emit_int(out, addr as i64); emit_s(out, " = load i64, ptr %v."); emit_s(out, name); emit_nl(out)
-            } else {
-                i64 sz = type_size(cg->src, cg->src_n, t)
-                if (sz < 1) { sz = 1 }
-                i64 al = type_align(cg->src, cg->src_n, t)
-                addr = emit_alloca_frame(out, cg, sz, al)
-                emit_s(out, "  store i64 %t"); emit_int(out, addr as i64); emit_s(out, ", ptr %v."); emit_s(out, name); emit_nl(out)
-            }
+            i64 sz = type_size(cg->src, cg->src_n, t)
+            if (sz < 1) { sz = 1 }
+            i64 al = type_align(cg->src, cg->src_n, t)
+            i32 addr = emit_alloca_frame(out, cg, sz, al)
+            emit_s(out, "  store i64 %t"); emit_int(out, addr as i64); emit_s(out, ", ptr %v."); emit_s(out, name); emit_nl(out)
             i64 sz2 = type_size(cg->src, cg->src_n, t)
             if (has_init == 1) { emit_store_typed(out, cg, addr, t, init) }
             else { emit_memset(out, cg, addr, sz2, 0) }
@@ -1643,7 +1666,7 @@ fn parse_primary_xs(*P p, *u8 out, *CG cg) -> XS {
         }
         *u8 name = emit_copy_name(p)
         next_tok(p)
-        if (is_enum_name(cg->src, cg->src_n, name) && is_k(p, K.KDot)) {
+        if (is_k(p, K.KDot) && is_enum_name(cg->src, cg->src_n, name)) {
             next_tok(p)
             if (is_k(p, K.KIdent)) {
                 *u8 vname = emit_copy_name(p)
@@ -1652,7 +1675,7 @@ fn parse_primary_xs(*P p, *u8 out, *CG cg) -> XS {
                 return xs_val(ev.t, ev.ty)
             }
         }
-        if (is_struct_name(cg->src, cg->src_n, name) && is_k(p, K.KLBrace)) {
+        if (is_k(p, K.KLBrace) && is_struct_name(cg->src, cg->src_n, name)) {
             i64 sz = type_size(cg->src, cg->src_n, name)
             if (sz < 1) { sz = 1 }
             i64 al = type_align(cg->src, cg->src_n, name)
@@ -1942,6 +1965,12 @@ fn emit_type_start(*P p, *u8 src, i64 n) -> bool {
         *u8 nm = emit_copy_name(p)
         if (sem_is_type_name(nm)) { return true }
         if (st.str_equal(nm, "str") || st.str_equal(nm, "void")) { return true }
+        if (ty_is_builtin_name(nm)) { return false }
+        P save = save_p(p)
+        next_tok(p)
+        bool next_ok = is_k(p, K.KIdent) || is_k(p, K.KLt) || is_k(p, K.KDot)
+        restore_p(p, save)
+        if (!next_ok) { return false }
         if (is_struct_name(src, n, nm)) { return true }
         if (is_enum_name(src, n, nm)) { return true }
     }
@@ -2095,6 +2124,10 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
         if (is_k(p, K.KRParen)) { next_tok(p) }
         emit_s(out, "  br i1 %t"); emit_int(out, cond as i64); emit_s(out, ", label %L"); emit_int(out, body_l as i64); emit_s(out, ", label %L"); emit_int(out, end_l as i64); emit_nl(out)
         emit_s(out, "L"); emit_int(out, body_l as i64); emit_s(out, ":\n")
+        cg->brk_stk[cg->brk_n] = end_l as i64
+        cg->brk_n = cg->brk_n + 1
+        cg->cont_stk[cg->cont_n] = cond_l as i64
+        cg->cont_n = cg->cont_n + 1
         bool body_term = false
         if (eat(p, K.KLBrace)) {
             skip_nl(p)
@@ -2105,6 +2138,8 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
             }
             if (is_k(p, K.KRBrace)) { next_tok(p) }
         } else { body_term = emit_stmt(p, out, cg, is_main) }
+        cg->brk_n = cg->brk_n - 1
+        cg->cont_n = cg->cont_n - 1
         if (!body_term) { emit_s(out, "  br label %L"); emit_int(out, cond_l as i64); emit_nl(out) }
         emit_s(out, "L"); emit_int(out, end_l as i64); emit_s(out, ":\n")
         return false
@@ -2272,10 +2307,23 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
         eat(p, K.KSemi)
         return false
     }
-    if (is_ident(p, "break") || is_ident(p, "continue")) {
+    if (is_ident(p, "break")) {
         next_tok(p)
         eat(p, K.KSemi)
-        return false
+        if (cg->brk_n > 0) {
+            i32 blbl = cg->brk_stk[cg->brk_n - 1] as i32
+            emit_s(out, "  br label %L"); emit_int(out, blbl as i64); emit_nl(out)
+        }
+        return true
+    }
+    if (is_ident(p, "continue")) {
+        next_tok(p)
+        eat(p, K.KSemi)
+        if (cg->cont_n > 0) {
+            i32 clbl = cg->cont_stk[cg->cont_n - 1] as i32
+            emit_s(out, "  br label %L"); emit_int(out, clbl as i64); emit_nl(out)
+        }
+        return true
     }
     if (is_ident(p, "defer")) {
         next_tok(p)
@@ -2306,7 +2354,43 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
     return false
 }
 
+fn ext_seen_has(*u8 buf, i64 len, *u8 name) -> bool {
+    i64 n = st.str_length(name)
+    i64 i = 0
+    while (i < len) {
+        i64 e = i
+        bool more = true
+        while (e < len && more) {
+            *u8 c = (buf as i64 + e) as *u8
+            if (*c == 10) { more = false } else { e = e + 1 }
+        }
+        if (e - i == n) {
+            if (st.equals_n((buf as i64 + i) as *u8, name, n)) { return true }
+        }
+        i = e + 1
+    }
+    return false
+}
+fn ext_seen_add(*u8 buf, *i64 len, *u8 name) {
+    i64 n = st.str_length(name)
+    i64 i = 0
+    while (i < n) {
+        *u8 sc = (name as i64 + i) as *u8
+        *u8 dc = (buf as i64 + *len + i) as *u8
+        *dc = *sc
+        i = i + 1
+    }
+    *len = *len + n
+    *u8 nl = (buf as i64 + *len) as *u8
+    *nl = 10
+    *len = *len + 1
+    *u8 z = (buf as i64 + *len) as *u8
+    *z = 0
+}
 fn emit_extern_decls(*u8 src, i64 src_n, *u8 out) {
+    *u8 seen = alloc(8192)
+    i64 seen_len = 0
+    *seen = 0
     P q = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
     next_tok(&q)
     while (!is_k(&q, K.KEof)) {
@@ -2345,11 +2429,15 @@ fn emit_extern_decls(*u8 src, i64 src_n, *u8 out) {
                             }
                             *u8 rt = "void"
                             if (is_k(&q, K.KArrow)) { next_tok(&q); rt = parse_type_str(&q) }
-                            emit_s(out, "declare ")
-                            emit_s(out, abi_llvm_type(rt))
-                            emit_s(out, " @"); emit_s(out, fname); emit_s(out, "(")
-                            emit_s(out, mbuf)
-                            emit_s(out, ")\n")
+                            bool already = ext_seen_has(seen, seen_len, fname)
+                            if (!already) {
+                                emit_s(out, "declare ")
+                                emit_s(out, abi_llvm_type(rt))
+                                emit_s(out, " @"); emit_s(out, fname); emit_s(out, "(")
+                                emit_s(out, mbuf)
+                                emit_s(out, ")\n")
+                                ext_seen_add(seen, &seen_len, fname)
+                            }
                         }
                         skip_line_tokens(&q)
                     } else { next_tok(&q) }
@@ -3061,11 +3149,17 @@ fn sem_check(*u8 src, i64 src_n) -> bool {
                                 if (!is_k(&p, K.KRParen)) {
                                     got = 1
                                     i32 pd = 0
+                                    i32 bd = 0
+                                    i32 cd = 0
                                     while (!is_k(&p, K.KEof)) {
                                         if (is_k(&p, K.KLParen)) { pd = pd + 1; next_tok(&p); continue }
-                                        if (is_k(&p, K.KRParen) && pd == 0) { break }
+                                        if (is_k(&p, K.KRParen) && pd == 0 && bd == 0 && cd == 0) { break }
                                         if (is_k(&p, K.KRParen)) { pd = pd - 1; next_tok(&p); continue }
-                                        if (is_k(&p, K.KComma) && pd == 0) { got = got + 1; next_tok(&p); continue }
+                                        if (is_k(&p, K.KLBrace)) { bd = bd + 1; next_tok(&p); continue }
+                                        if (is_k(&p, K.KRBrace)) { if (bd > 0) { bd = bd - 1 }; next_tok(&p); continue }
+                                        if (is_k(&p, K.KLBrack)) { cd = cd + 1; next_tok(&p); continue }
+                                        if (is_k(&p, K.KRBrack)) { if (cd > 0) { cd = cd - 1 }; next_tok(&p); continue }
+                                        if (is_k(&p, K.KComma) && pd == 0 && bd == 0 && cd == 0) { got = got + 1; next_tok(&p); continue }
                                         next_tok(&p)
                                     }
                                 }
@@ -3931,7 +4025,9 @@ fn main() -> i32 {
     *locals_buf = 0
     *u8 ltypes_buf = alloc(8192)
     *ltypes_buf = 0
-    CG cg = CG { tmp: 0, lbl: 0, stri: 0, last_ptr: false, src: src, src_n: src_n, locals: locals_buf, locals_cap: 4096, locals_len: 0, ltypes: ltypes_buf, ltypes_cap: 8192, ltypes_len: 0, strf: gl, fnbuf: fn_path, cur_ret: "void", cur_is_main: false, sret_addr: 0, cur_sret: false }
+    *i64 brk_stk = alloc(8 * 64) as *i64
+    *i64 cont_stk = alloc(8 * 64) as *i64
+    CG cg = CG { tmp: 0, lbl: 0, stri: 0, last_ptr: false, src: src, src_n: src_n, locals: locals_buf, locals_cap: 4096, locals_len: 0, ltypes: ltypes_buf, ltypes_cap: 8192, ltypes_len: 0, strf: gl, fnbuf: fn_path, brk_stk: brk_stk, brk_n: 0, cont_stk: cont_stk, cont_n: 0, cur_ret: "void", cur_is_main: false, sret_addr: 0, cur_sret: false }
     P q = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
     next_tok(&q)
     skip_nl(&q)

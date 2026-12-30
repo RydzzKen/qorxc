@@ -55,7 +55,7 @@ M4 includes local module loading (`#using "./file.qrx"`), namespace/alias module
 | M8d2 | Language/stdlib prerequisites for compiler code | Enums/match (or equivalent tagged unions), collections/maps, and richer string/byte APIs needed by compiler data structures | `[~]` bootstrap (payload enum + map/string APIs added) |
 | M8d3 | Self-hosted frontend prototype | Lexer + parser written in Qorx can parse a compiler subset and emit diagnostics/AST dumps | `[x]` |
 | M8d4 | Self-hosted codegen/driver bootstrap | Qorx-written compiler subset can emit LLVM IR and drive clang for simple programs | `[ ]` |
-| M8d5 | Full self-host | Qorx-written compiler can build the current compiler and pass the test suite | `[~]` A-B done |
+| M8d5 | Full self-host | Qorx-written compiler can build the current compiler and pass the test suite | `[~]` A-E done |
 
 M6 bootstrap ships `std/net.qrx`, `std/alloc.qrx`, `std/core/simd.qrx`, and `std/process.qrx` with examples. APIs may become method-based/lower-level later.
 
@@ -88,14 +88,15 @@ M8d (self-hosting) is split into stages:
   - [x] **M8d5-B**: semantic/name resolution + type system core in Qorx (bootstrap subset)
   - [x] **M8d5-C**: LLVM codegen parity in Qorx for required features (struct/enum/match/ptr/arrays/slices/casts/calls/extern)
   - [x] **M8d5-D**: driver/CLI/module-import/file IO/build flow parity (can build multi-file Qorx projects)
-  - [ ] **M8d5-E**: bootstrap compile of Qorx compiler source with Qorx compiler (self-build succeeds)
+  - [x] **M8d5-E**: bootstrap compile of Qorx compiler source with Qorx compiler (self-build succeeds)
   - [ ] **M8d5-F**: self-host passes test suite and stabilizes (regressions fixed, docs updated)
 - M8d5 notes:
   - M8d5-A is bootstrap frontend parity: selfhost parser accepts all current repo `.qrx` syntax (generics, for/else-if/match/loop, defer/fail/break/continue, `%`/compound-assign, `!T`/slice/generic types, variadic extern, use/import/module/const/static/global) and emits structured parse events with line diagnostics.
   - M8d5-B started: selfhost compiler now has a pre-codegen semantic pass (symbol collection for fn/extern/struct/enum/alias, duplicate fn/struct/enum detection, direct-call arity checks for known user/extern functions, unknown direct-call detection with builtin/extern allowlist, basic void-return-value check, per-function param/local scope tracking for let and typed local declarations).
   - M8d5-C: selfhost codegen now uses typed local metadata and real byte layouts for structs/arrays/payload enums, field/arrow/index/slice access, by-value aggregate calls/returns (hidden sret), typed integer casts, compound assignment/logical operators, enum/match payload bindings, and C ABI mapping for extern declarations/calls (ptr/i8/i16/i32/i64/void, variadic arguments).
   - M8d5-D: selfhost compiler now has a minimal driver/CLI (`run`, `-o`, `--emit-llvm`, `--target`, `--freestanding`, `--release/--strip`) with `/proc/self/cmdline` parsing plus env fallback, merges local/stdlib modules (`#using`/`#from`, aliases, transitive imports, `QORX_STD_PATH`/`std/` resolution) before sem/codegen, and emits deterministic `.ll` output next to the output base.
-  - This is a large milestone; B-D are capability parity work, E-F are bootstrap/stabilization loops.
+  - M8d5-E: bootstrap self-build works: the selfhost compiler compiles `selfhost/src/compiler.qrx` into a working second-generation compiler binary. Bootstrap fixes included struct field alignment/layout, branch-local aggregate storage redeclaration, `{{`/`}}` string escapes, `break`/`continue` control-flow branches, duplicate extern declaration dedup, semantic arity counting around nested brackets, and faster compiler parsing.
+  - This is a large milestone; B-E are bootstrap/capability work, F is the full self-host test-suite stabilization loop.
 
 ## Phase 4 — Memory safety and ownership (planned)
 

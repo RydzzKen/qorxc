@@ -1135,7 +1135,7 @@ assert_eq "nested struct codegen" "$(printf '7\n1\n2\n3\n4')" "$nested_out"
 pass "nested struct codegen"
 
 # M8d4 bootstrap: self-hosted compiler subset can emit LLVM IR and drive clang
-"$QORXC" selfhost/src/compiler.qrx -o "$tmpdir/qorxselfc"
+"$QORXC" selfhost/src/compiler.qrx --release -o "$tmpdir/qorxselfc"
 cat > "$tmpdir/hs_hello.qrx" << 'Q'
 extern "C" {
     fn strlen(*u8 s) -> i64
@@ -1508,6 +1508,16 @@ grep -q "define " "$tmpdir/hs_cli_emit.ll" || fail "selfhost --emit-llvm has IR"
 hs_cli_bin_out="$($tmpdir/hs_cli_bin 2>&1)"
 assert_eq "selfhost cli -o build" "cli-ok" "$hs_cli_bin_out"
 pass "selfhost module import/build flow"
+
+echo "== selfhost bootstrap self-build (M8d5-E) =="
+# M8d5-E: the Qorx selfhost compiler compiles its own source into a working
+# second-generation compiler binary.
+env QORX_SELFHOST_INPUT="selfhost/src/compiler.qrx" QORX_SELFHOST_OUT="$tmpdir/qorxselfc_gen2" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5e.log 2>&1
+[ -x "$tmpdir/qorxselfc_gen2" ] || fail "selfhost self-build output"
+env QORX_SELFHOST_INPUT="$tmpdir/hs_cli.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_gen2_cli" "$tmpdir/qorxselfc_gen2" >/tmp/qorxselfc_m8d5e_run.log 2>&1
+hs_gen2_cli_out="$("$tmpdir/hs_gen2_cli" 2>&1)"
+assert_eq "selfhost generated compiler" "cli-ok" "$hs_gen2_cli_out"
+pass "selfhost bootstrap self-build"
 
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
