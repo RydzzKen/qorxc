@@ -1365,6 +1365,226 @@ fn emit_function(*P p, *u8 out, *CG cg) {
     emit_s(out, "}}\n")
 }
 
+struct Sym { *u8 name; i32 kind; i32 arity; i32 line; }
+fn sym_kind_fn() -> i32 { return 1 }
+fn sym_kind_extern() -> i32 { return 2 }
+fn sym_kind_struct() -> i32 { return 3 }
+fn sym_kind_enum() -> i32 { return 4 }
+fn sym_kind_global() -> i32 { return 5 }
+fn sym_kind_alias() -> i32 { return 6 }
+
+fn sym_eq(*Sym s, *u8 name) -> bool {
+    if (s->name == 0 as *u8) { return false }
+    return st.str_equal(s->name, name)
+}
+
+fn sym_add(*Sym tab, i64 cap, *i64 count, *u8 name, i32 kind, i32 arity, i32 line) -> bool {
+    i64 i = 0
+    while (i < *count) {
+        *Sym e = (tab as i64 + i * 24) as *Sym
+        if (sym_eq(e, name) && e->kind == kind) { return false }
+        i = i + 1
+    }
+    if (*count >= cap) { return true }
+    *Sym e = (tab as i64 + (*count) * 24) as *Sym
+    e->name = name
+    e->kind = kind
+    e->arity = arity
+    e->line = line
+    *count = *count + 1
+    return true
+}
+
+fn sym_has(*Sym tab, i64 count, *u8 name, i32 kind) -> bool {
+    i64 i = 0
+    while (i < count) {
+        *Sym e = (tab as i64 + i * 24) as *Sym
+        if (e->kind == kind && sym_eq(e, name)) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn sym_arity(*Sym tab, i64 count, *u8 name, i32 kind) -> i32 {
+    i64 i = 0
+    while (i < count) {
+        *Sym e = (tab as i64 + i * 24) as *Sym
+        if (e->kind == kind && sym_eq(e, name)) { return e->arity }
+        i = i + 1
+    }
+    return -1
+}
+
+fn sem_is_builtin(*u8 name) -> bool {
+    if (st.str_equal(name, "println")) { return true }
+    if (st.str_equal(name, "print")) { return true }
+    if (st.str_equal(name, "load8")) { return true }
+    if (st.str_equal(name, "store8")) { return true }
+    return false
+}
+
+fn sem_collect(*u8 src, i64 src_n, *Sym tab, i64 cap, *i64 count) -> bool {
+    P p = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
+    next_tok(&p)
+    skip_nl(&p)
+    while (!is_k(&p, K.KEof)) {
+        if (is_ident(&p, "using")) {
+            next_tok(&p)
+            if (is_k(&p, K.KLt)) { next_tok(&p); if (is_k(&p, K.KIdent)) { next_tok(&p) }; if (is_k(&p, K.KGt)) { next_tok(&p) } }
+            if (is_ident(&p, "as")) { next_tok(&p); if (is_k(&p, K.KIdent)) { *u8 an = emit_copy_name(&p); sym_add(tab, cap, count, an, sym_kind_alias(), 0, p.tline); next_tok(&p) } }
+            skip_nl(&p)
+        } else if (is_ident(&p, "fn")) {
+            next_tok(&p)
+            *u8 nm = emit_copy_name(&p)
+            i32 line = p.tline
+            next_tok(&p)
+            i32 arity = 0
+            if (is_k(&p, K.KLParen)) {
+                next_tok(&p)
+                while (!is_k(&p, K.KRParen) && !is_k(&p, K.KEof)) {
+                    if (is_k(&p, K.KDot)) { next_tok(&p); if (is_k(&p, K.KDot)) { next_tok(&p) }; if (is_k(&p, K.KDot)) { next_tok(&p) }; if (!is_k(&p, K.KRParen)) { next_tok(&p) }; continue }
+                    arity = arity + 1
+                    if (is_k(&p, K.KStar)) { next_tok(&p) }
+                    if (is_k(&p, K.KIdent)) { next_tok(&p) }
+                    if (is_k(&p, K.KIdent)) { next_tok(&p) }
+                    if (is_k(&p, K.KComma)) { next_tok(&p) }
+                }
+                if (is_k(&p, K.KRParen)) { next_tok(&p) }
+            }
+            if (!sym_add(tab, cap, count, nm, sym_kind_fn(), arity, line)) {
+                print "error: duplicate function: "; println nm
+                return false
+            }
+            if (is_k(&p, K.KArrow)) { next_tok(&p); if (is_k(&p, K.KStar)) { next_tok(&p) }; if (is_k(&p, K.KIdent)) { next_tok(&p) } }
+            if (is_k(&p, K.KLBrace)) { skip_block_tokens(&p); if (is_k(&p, K.KRBrace)) { next_tok(&p) } }
+            skip_nl(&p)
+        } else if (is_ident(&p, "extern")) {
+            next_tok(&p)
+            if (is_k(&p, K.KStr)) { next_tok(&p) }
+            if (is_k(&p, K.KLBrace)) {
+                next_tok(&p); skip_nl(&p)
+                while (!is_k(&p, K.KRBrace) && !is_k(&p, K.KEof)) {
+                    if (is_ident(&p, "fn")) {
+                        next_tok(&p)
+                        *u8 nm = emit_copy_name(&p)
+                        i32 line = p.tline
+                        next_tok(&p)
+                        i32 arity = 0
+                        if (is_k(&p, K.KLParen)) {
+                            next_tok(&p)
+                            while (!is_k(&p, K.KRParen) && !is_k(&p, K.KEof)) {
+                                if (is_k(&p, K.KDot)) { next_tok(&p); if (is_k(&p, K.KDot)) { next_tok(&p) }; if (is_k(&p, K.KDot)) { next_tok(&p) }; arity = -1; break }
+                                arity = arity + 1
+                                if (is_k(&p, K.KStar)) { next_tok(&p) }
+                                if (is_k(&p, K.KIdent)) { next_tok(&p) }
+                                if (is_k(&p, K.KIdent)) { next_tok(&p) }
+                                if (is_k(&p, K.KComma)) { next_tok(&p) }
+                            }
+                            while (!is_k(&p, K.KRParen) && !is_k(&p, K.KEof)) { next_tok(&p) }
+                            if (is_k(&p, K.KRParen)) { next_tok(&p) }
+                        }
+                        sym_add(tab, cap, count, nm, sym_kind_extern(), arity, line)
+                        if (is_k(&p, K.KArrow)) { next_tok(&p); if (is_k(&p, K.KStar)) { next_tok(&p) }; if (is_k(&p, K.KIdent)) { next_tok(&p) } }
+                    } else { next_tok(&p) }
+                    skip_nl(&p)
+                }
+                if (is_k(&p, K.KRBrace)) { next_tok(&p) }
+            }
+            skip_nl(&p)
+        } else if (is_ident(&p, "struct")) {
+            next_tok(&p); *u8 nm = emit_copy_name(&p); i32 line = p.tline; next_tok(&p)
+            sym_add(tab, cap, count, nm, sym_kind_struct(), 0, line)
+            if (is_k(&p, K.KLBrace)) { skip_block_tokens(&p); if (is_k(&p, K.KRBrace)) { next_tok(&p) } }
+            skip_nl(&p)
+        } else if (is_ident(&p, "enum")) {
+            next_tok(&p); *u8 nm = emit_copy_name(&p); i32 line = p.tline; next_tok(&p)
+            sym_add(tab, cap, count, nm, sym_kind_enum(), 0, line)
+            if (is_k(&p, K.KLBrace)) { skip_block_tokens(&p); if (is_k(&p, K.KRBrace)) { next_tok(&p) } }
+            skip_nl(&p)
+        } else {
+            // global-ish or other top-level
+            next_tok(&p)
+            skip_nl(&p)
+        }
+    }
+    return true
+}
+
+fn sem_check(*u8 src, i64 src_n) -> bool {
+    *Sym tab = alloc(24 * 512) as *Sym
+    i64 count = 0
+    if (!sem_collect(src, src_n, tab, 512, &count)) { return false }
+
+    // resolve direct calls in function bodies (best-effort)
+    P p = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
+    next_tok(&p); skip_nl(&p)
+    while (!is_k(&p, K.KEof)) {
+        if (is_ident(&p, "fn")) {
+            next_tok(&p); next_tok(&p) // name
+            // skip params
+            if (is_k(&p, K.KLParen)) { next_tok(&p); while (!is_k(&p, K.KRParen) && !is_k(&p, K.KEof)) { next_tok(&p) }; if (is_k(&p, K.KRParen)) { next_tok(&p) } }
+            if (is_k(&p, K.KArrow)) { next_tok(&p); if (is_k(&p, K.KStar)) { next_tok(&p) }; if (is_k(&p, K.KIdent)) { next_tok(&p) } }
+            if (is_k(&p, K.KLBrace)) {
+                next_tok(&p)
+                i32 depth = 1
+                while (depth > 0 && !is_k(&p, K.KEof)) {
+                    if (is_k(&p, K.KLBrace)) { depth = depth + 1; next_tok(&p); continue }
+                    if (is_k(&p, K.KRBrace)) { depth = depth - 1; next_tok(&p); continue }
+                    if (is_k(&p, K.KIdent)) {
+                        *u8 nm = emit_copy_name(&p)
+                        i32 line = p.tline
+                        next_tok(&p)
+                        if (is_k(&p, K.KLParen)) {
+                            // direct call (not method call because we don't track previous token here perfectly, but best-effort)
+                            bool known = sem_is_builtin(nm) || sym_has(tab, count, nm, sym_kind_fn()) || sym_has(tab, count, nm, sym_kind_extern()) || sym_has(tab, count, nm, sym_kind_struct()) || sym_has(tab, count, nm, sym_kind_enum())
+                            // allow aliases as module names? if next token after '(' resolves to module call pattern we can't know; skip alias
+                            if (!known && !sym_has(tab, count, nm, sym_kind_alias())) {
+                                // could be local var used as func ptr? ignore to be safe
+                                known = true
+                            }
+                            // arity check for known user fns
+                            if (sym_has(tab, count, nm, sym_kind_fn())) {
+                                i32 want = sym_arity(tab, count, nm, sym_kind_fn())
+                                // count args
+                                next_tok(&p) // (
+                                i32 got = 0
+                                if (!is_k(&p, K.KRParen)) {
+                                    got = 1
+                                    i32 pd = 0
+                                    while (!is_k(&p, K.KEof)) {
+                                        if (is_k(&p, K.KLParen)) { pd = pd + 1; next_tok(&p); continue }
+                                        if (is_k(&p, K.KRParen) && pd == 0) { break }
+                                        if (is_k(&p, K.KRParen)) { pd = pd - 1; next_tok(&p); continue }
+                                        if (is_k(&p, K.KComma) && pd == 0) { got = got + 1; next_tok(&p); continue }
+                                        next_tok(&p)
+                                    }
+                                }
+                                if (want >= 0 && got != want) {
+                                    print "error: arity mismatch: "; print nm; print " expected "; print want; print " got "; println got
+                                    return false
+                                }
+                                if (is_k(&p, K.KRParen)) { next_tok(&p) }
+                                continue
+                            }
+                            // not a user fn we checked; continue scanning
+                        }
+                        continue
+                    }
+                    next_tok(&p)
+                }
+            } else { next_tok(&p) }
+            skip_nl(&p)
+        } else if (is_ident(&p, "extern")) {
+            next_tok(&p); if (is_k(&p, K.KStr)) { next_tok(&p) }; if (is_k(&p, K.KLBrace)) { skip_block_tokens(&p); if (is_k(&p, K.KRBrace)) { next_tok(&p) } }
+            skip_nl(&p)
+        } else if (is_ident(&p, "struct") || is_ident(&p, "enum")) {
+            next_tok(&p); if (is_k(&p, K.KIdent)) { next_tok(&p) }; if (is_k(&p, K.KLBrace)) { skip_block_tokens(&p); if (is_k(&p, K.KRBrace)) { next_tok(&p) } }
+            skip_nl(&p)
+        } else { next_tok(&p); skip_nl(&p) }
+    }
+    return true
+}
+
 fn main() -> i32 {
     *u8 inpath = env.get("QORX_SELFHOST_INPUT")
     if (inpath == 0 as *u8) { inpath = "examples/hello.qrx" }
@@ -1381,6 +1601,8 @@ fn main() -> i32 {
     *u8 endp = (src as i64 + size) as *u8
     *endp = 0
     fclose(f)
+
+    if (!sem_check(src, st.str_length(src))) { return 1 }
 
     *u8 gl_path = "/tmp/qorx_self_gl.ll"
     *u8 bd_path = "/tmp/qorx_self_bd.ll"
