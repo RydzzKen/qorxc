@@ -1461,11 +1461,45 @@ fn cg_is_local_name(*u8 buf, i64 len, *u8 name) -> bool {
     return false
 }
 
+fn sem_is_type_name(*u8 name) -> bool {
+    if (st.str_equal(name, "i64")) { return true }
+    if (st.str_equal(name, "i32")) { return true }
+    if (st.str_equal(name, "u64")) { return true }
+    if (st.str_equal(name, "u32")) { return true }
+    if (st.str_equal(name, "i16")) { return true }
+    if (st.str_equal(name, "u16")) { return true }
+    if (st.str_equal(name, "i8")) { return true }
+    if (st.str_equal(name, "u8")) { return true }
+    if (st.str_equal(name, "bool")) { return true }
+    if (st.str_equal(name, "usize")) { return true }
+    return false
+}
+
+fn sem_is_control_word(*u8 name) -> bool {
+    if (st.str_equal(name, "if")) { return true }
+    if (st.str_equal(name, "while")) { return true }
+    if (st.str_equal(name, "for")) { return true }
+    if (st.str_equal(name, "match")) { return true }
+    if (st.str_equal(name, "loop")) { return true }
+    return false
+}
+
 fn sem_is_builtin(*u8 name) -> bool {
     if (st.str_equal(name, "println")) { return true }
     if (st.str_equal(name, "print")) { return true }
     if (st.str_equal(name, "load8")) { return true }
     if (st.str_equal(name, "store8")) { return true }
+    if (st.str_equal(name, "alloc")) { return true }
+    if (st.str_equal(name, "dealloc")) { return true }
+    if (st.str_equal(name, "malloc")) { return true }
+    if (st.str_equal(name, "free")) { return true }
+    if (st.str_equal(name, "calloc")) { return true }
+    if (st.str_equal(name, "realloc")) { return true }
+    if (st.str_equal(name, "memcpy")) { return true }
+    if (st.str_equal(name, "memset")) { return true }
+    if (st.str_equal(name, "strlen")) { return true }
+    if (st.str_equal(name, "puts")) { return true }
+    if (st.str_equal(name, "printf")) { return true }
     return false
 }
 
@@ -1556,12 +1590,18 @@ fn sem_collect(*u8 src, i64 src_n, *Sym tab, i64 cap, *i64 count) -> bool {
             skip_nl(&p)
         } else if (is_ident(&p, "struct")) {
             next_tok(&p); *u8 nm = emit_copy_name(&p); i32 line = p.tline; next_tok(&p)
-            sym_add(tab, cap, count, nm, sym_kind_struct(), 0, ty_unknown(), line)
+            if (!sym_add(tab, cap, count, nm, sym_kind_struct(), 0, ty_unknown(), line)) {
+                print "error: duplicate struct: "; println nm
+                return false
+            }
             if (is_k(&p, K.KLBrace)) { skip_block_tokens(&p); if (is_k(&p, K.KRBrace)) { next_tok(&p) } }
             skip_nl(&p)
         } else if (is_ident(&p, "enum")) {
             next_tok(&p); *u8 nm = emit_copy_name(&p); i32 line = p.tline; next_tok(&p)
-            sym_add(tab, cap, count, nm, sym_kind_enum(), 0, ty_unknown(), line)
+            if (!sym_add(tab, cap, count, nm, sym_kind_enum(), 0, ty_unknown(), line)) {
+                print "error: duplicate enum: "; println nm
+                return false
+            }
             if (is_k(&p, K.KLBrace)) { skip_block_tokens(&p); if (is_k(&p, K.KRBrace)) { next_tok(&p) } }
             skip_nl(&p)
         } else {
@@ -1619,13 +1659,19 @@ fn sem_check(*u8 src, i64 src_n) -> bool {
             if (is_k(&p, K.KLBrace)) {
                 next_tok(&p)
                 i32 depth = 1
+                bool after_dot = false
                 while (depth > 0 && !is_k(&p, K.KEof)) {
-                    if (is_k(&p, K.KLBrace)) { depth = depth + 1; next_tok(&p); continue }
-                    if (is_k(&p, K.KRBrace)) { depth = depth - 1; next_tok(&p); continue }
+                    if (is_k(&p, K.KLBrace)) { depth = depth + 1; after_dot = false; next_tok(&p); continue }
+                    if (is_k(&p, K.KRBrace)) { depth = depth - 1; after_dot = false; next_tok(&p); continue }
+                    if (is_k(&p, K.KDot) || is_k(&p, K.KArrow)) { after_dot = true; next_tok(&p); continue }
                     if (is_k(&p, K.KIdent)) {
                         *u8 nm = emit_copy_name(&p)
                         i32 line = p.tline
                         next_tok(&p)
+                        if (after_dot) {
+                            after_dot = false
+                            continue
+                        }
                         if (st.str_equal(nm, "return")) {
                             bool has_val = !is_k(&p, K.KNl) && !is_k(&p, K.KRBrace) && !is_k(&p, K.KSemi)
                             if (fn_ret == ty_void() && has_val) {
@@ -1639,13 +1685,18 @@ fn sem_check(*u8 src, i64 src_n) -> bool {
                             if (is_k(&p, K.KIdent)) { *u8 ln = emit_copy_name(&p); local_len = local_add_name(localbuf, local_len, ln) }
                             continue
                         }
+                        // typed local declaration: <type> <name> = ... (params already in scope)
+                        if (sem_is_type_name(nm) && is_k(&p, K.KIdent)) {
+                            *u8 ln = emit_copy_name(&p)
+                            local_len = local_add_name(localbuf, local_len, ln)
+                            next_tok(&p)
+                            continue
+                        }
                         if (is_k(&p, K.KLParen)) {
-                            // direct call (not method call because we don't track previous token here perfectly, but best-effort)
-                            bool known = sem_is_builtin(nm) || sym_has(tab, count, nm, sym_kind_fn()) || sym_has(tab, count, nm, sym_kind_extern()) || sym_has(tab, count, nm, sym_kind_struct()) || sym_has(tab, count, nm, sym_kind_enum())
-                            // allow aliases as module names? if next token after '(' resolves to module call pattern we can't know; skip alias
-                            if (!known && !sym_has(tab, count, nm, sym_kind_alias())) {
-                                // could be local var used as func ptr? ignore to be safe
-                                known = true
+                            bool known = sem_is_builtin(nm) || sem_is_control_word(nm) || sym_has(tab, count, nm, sym_kind_fn()) || sym_has(tab, count, nm, sym_kind_extern()) || sym_has(tab, count, nm, sym_kind_struct()) || sym_has(tab, count, nm, sym_kind_enum()) || sym_has(tab, count, nm, sym_kind_alias()) || cg_is_local_name(localbuf, local_len, nm)
+                            if (!known) {
+                                print "error: unknown function call: "; print nm; print " line "; println line
+                                return false
                             }
                             // arity check for known fns/externs
                             if (sym_has(tab, count, nm, sym_kind_fn()) || sym_has(tab, count, nm, sym_kind_extern())) {
@@ -1671,10 +1722,11 @@ fn sem_check(*u8 src, i64 src_n) -> bool {
                                 if (is_k(&p, K.KRParen)) { next_tok(&p) }
                                 continue
                             }
-                            // not a user fn we checked; continue scanning
+                            continue
                         }
                         continue
                     }
+                    after_dot = false
                     next_tok(&p)
                 }
             } else { next_tok(&p) }

@@ -92,7 +92,7 @@ M8d (self-hosting) is split into stages:
   - [ ] **M8d5-F**: self-host passes test suite and stabilizes (regressions fixed, docs updated)
 - M8d5 notes:
   - M8d5-A is bootstrap frontend parity: selfhost parser accepts all current repo `.qrx` syntax (generics, for/else-if/match/loop, defer/fail/break/continue, `%`/compound-assign, `!T`/slice/generic types, variadic extern, use/import/module/const/static/global) and emits structured parse events with line diagnostics.
-  - M8d5-B started: selfhost compiler now has a pre-codegen semantic pass (symbol collection for fn/extern/struct/enum/alias/globals metadata basics, duplicate function detection, direct-call arity checks for known user/extern functions, basic void-return-value check).
+  - M8d5-B started: selfhost compiler now has a pre-codegen semantic pass (symbol collection for fn/extern/struct/enum/alias, duplicate fn/struct/enum detection, direct-call arity checks for known user/extern functions, unknown direct-call detection with builtin/extern allowlist, basic void-return-value check, per-function param/local scope tracking for let and typed local declarations).
   - This is a large milestone; B-D are capability parity work, E-F are bootstrap/stabilization loops.
 
 ## Phase 4 — Memory safety and ownership (planned)

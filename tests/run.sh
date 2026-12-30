@@ -1241,6 +1241,37 @@ hs_mini_out="$($tmpdir/hs_mini_out 2>&1)"
 assert_eq "selfhost compiler subset mini-lexer" "$(printf 'a1b2c3d4\n4')" "$hs_mini_out"
 pass "selfhost compiler subset mini-lexer"
 
+# M8d5-B: semantic diagnostics in selfhost compiler
+cat > "$tmpdir/hs_sem_bad.qrx" << 'Q'
+fn f(i64 a) {
+}
+fn main() -> i32 {
+    f(1, 2)
+    return 0
+}
+Q
+if env QORX_SELFHOST_INPUT="$tmpdir/hs_sem_bad.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_sem_bad_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_sem.log 2>&1; then
+  fail "selfhost semantic arity check"
+fi
+if ! grep -q "arity mismatch" /tmp/qorxselfc_sem.log; then
+  fail "selfhost semantic arity check message"
+fi
+pass "selfhost semantic arity check"
+
+cat > "$tmpdir/hs_sem_unknown.qrx" << 'Q'
+fn main() -> i32 {
+    no_such_fn(1)
+    return 0
+}
+Q
+if env QORX_SELFHOST_INPUT="$tmpdir/hs_sem_unknown.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_sem_unknown_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_sem2.log 2>&1; then
+  fail "selfhost semantic unknown call check"
+fi
+if ! grep -q "unknown function call" /tmp/qorxselfc_sem2.log; then
+  fail "selfhost semantic unknown call message"
+fi
+pass "selfhost semantic unknown call check"
+
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
   cargo test --quiet -- --nocapture >/dev/null
