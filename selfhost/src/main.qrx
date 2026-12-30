@@ -15,7 +15,7 @@ fn is_alpha(u8 c) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
 fn is_digit(u8 c) -> bool { return c >= 48 && c <= 57 }
 fn is_alnum(u8 c) -> bool { return is_alpha(c) || is_digit(c) }
 
-enum K { Eof, Ident, Int, Str, LParen, RParen, LBrace, RBrace, LBrack, RBrack, Comma, Colon, Semi, Dot, Eq, EqEq, Bang, BangEq, Lt, Gt, LtEq, GtEq, Plus, Minus, Star, Slash, Amp, AmpAmp, PipePipe, Arrow, Hash, Newline, Other }
+enum K { Eof, Ident, Int, Str, LParen, RParen, LBrace, RBrace, LBrack, RBrack, Comma, Colon, Semi, Dot, Eq, EqEq, Bang, BangEq, Lt, Gt, LtEq, GtEq, Plus, Minus, Star, Slash, Percent, Amp, AmpAmp, PipePipe, Arrow, Hash, Newline, Other }
 
 struct P {
     *u8 src
@@ -58,6 +58,7 @@ fn k_id(K k) -> i32 {
     if (k == K.Minus) { return 21 }
     if (k == K.Star) { return 22 }
     if (k == K.Slash) { return 23 }
+    if (k == K.Percent) { return 32 }
     if (k == K.Amp) { return 24 }
     if (k == K.AmpAmp) { return 25 }
     if (k == K.PipePipe) { return 26 }
@@ -152,15 +153,17 @@ fn next_tok(*P p) {
     if (c == 59) { adv(p); set_tok(p, K.Semi, text, 1, line, col); return }
     if (c == 58) { adv(p); set_tok(p, K.Colon, text, 1, line, col); return }
     if (c == 46) { adv(p); set_tok(p, K.Dot, text, 1, line, col); return }
-    if (c == 43) { adv(p); set_tok(p, K.Plus, text, 1, line, col); return }
+    if (c == 43) { adv(p); if (peek(p) == 61) { adv(p); set_tok(p, K.Eq, text, 2, line, col); return }; set_tok(p, K.Plus, text, 1, line, col); return }
     if (c == 45) {
         adv(p)
         if (peek(p) == 62) { adv(p); set_tok(p, K.Arrow, text, 2, line, col); return }
+        if (peek(p) == 61) { adv(p); set_tok(p, K.Eq, text, 2, line, col); return }
         set_tok(p, K.Minus, text, 1, line, col)
         return
     }
-    if (c == 42) { adv(p); set_tok(p, K.Star, text, 1, line, col); return }
-    if (c == 47) { adv(p); set_tok(p, K.Slash, text, 1, line, col); return }
+    if (c == 42) { adv(p); if (peek(p) == 61) { adv(p); set_tok(p, K.Eq, text, 2, line, col); return }; set_tok(p, K.Star, text, 1, line, col); return }
+    if (c == 47) { adv(p); if (peek(p) == 61) { adv(p); set_tok(p, K.Eq, text, 2, line, col); return }; set_tok(p, K.Slash, text, 1, line, col); return }
+    if (c == 37) { adv(p); if (peek(p) == 61) { adv(p); set_tok(p, K.Eq, text, 2, line, col); return }; set_tok(p, K.Percent, text, 1, line, col); return }
     if (c == 35) { adv(p); set_tok(p, K.Hash, text, 1, line, col); return }
     if (c == 38) { adv(p); if (peek(p) == 38) { adv(p); set_tok(p, K.AmpAmp, text, 2, line, col); return }; set_tok(p, K.Amp, text, 1, line, col); return }
     if (c == 124) { adv(p); if (peek(p) == 124) { adv(p); set_tok(p, K.PipePipe, text, 2, line, col); return }; set_tok(p, K.Other, text, 1, line, col); return }
@@ -184,6 +187,53 @@ fn skip_nl(*P p) { while (is_k(p, K.Newline)) { next_tok(p) } }
 fn emit(*P p, *u8 label) { print label; print ": "; i64 i = 0; while (i < p->len) { *u8 q = (p->text as i64 + i) as *u8; putchar(*q as i32); i = i + 1 }; println "" }
 fn err(*P p, *u8 msg) { p->err = true; print "error: "; print msg; print " line "; println p->tline }
 
+fn looks_like_generic(*P p) -> bool {
+    i64 i = p->i
+    i64 depth = 0
+    while (i < p->n) {
+        *u8 q = (p->src as i64 + i) as *u8
+        u8 c = *q
+        if (c == 60) { depth = depth + 1; i = i + 1 }
+        else if (c == 62) {
+            // if this is >= or >> treat carefully; but >= would be '=' after which we won't see as start
+            depth = depth - 1
+            i = i + 1
+            if (depth <= 0) {
+                while (i < p->n) { *u8 q2 = (p->src as i64 + i) as *u8; u8 d = *q2; if (d == 32 || d == 9 || d == 10 || d == 13) { i = i + 1 } else { break } }
+                if (i >= p->n) { return true }
+                *u8 q3 = (p->src as i64 + i) as *u8
+                u8 d = *q3
+                if (d == 123 || d == 40 || d == 91 || d == 46 || d == 44 || d == 59 || d == 41 || d == 61) { return true }
+                if ((d >= 65 && d <= 90) || (d >= 97 && d <= 122) || d == 95) { return true }
+                return false
+            }
+        }
+        else if (c == 45) {
+            // arrow -> means this is not a generic
+            if (i + 1 < p->n) { *u8 qn = (p->src as i64 + i + 1) as *u8; if (*qn == 62) { return false } }
+            i = i + 1
+        }
+        else if (c == 40 || c == 41 || c == 123 || c == 125 || c == 59 || c == 61) { return false }
+        else { i = i + 1 }
+    }
+    return false
+}
+
+fn parse_type(*P p) {
+    if (is_k(p, K.Bang)) { next_tok(p) }
+    if (is_k(p, K.Star)) { next_tok(p) }
+    if (is_k(p, K.LBrack)) { next_tok(p); eat(p, K.RBrack) }
+    if (is_k(p, K.Ident)) { emit(p, "type"); next_tok(p) }
+    if (is_k(p, K.Lt) && looks_like_generic(p)) {
+        next_tok(p)
+        while (!is_k(p, K.Gt) && !is_k(p, K.Eof)) {
+            if (is_k(p, K.Ident) || is_k(p, K.Star) || is_k(p, K.LBrack) || is_k(p, K.Bang) || is_k(p, K.Lt)) { parse_type(p); eat(p, K.Comma) }
+            else { break }
+        }
+        eat(p, K.Gt)
+    }
+}
+
 fn parse_expr(*P p) {
     if (is_k(p, K.Minus) || is_k(p, K.Bang) || is_k(p, K.Star) || is_k(p, K.Amp)) { next_tok(p); parse_expr(p); return }
     if (is_k(p, K.Int) || is_k(p, K.Str) || is_k(p, K.Ident)) {
@@ -203,8 +253,12 @@ fn parse_expr(*P p) {
                 println "index"
             }
         }
+        if (is_k(p, K.Lt) && looks_like_generic(p)) {
+            next_tok(p)
+            while (!is_k(p, K.Gt) && !is_k(p, K.Eof)) { if (is_k(p, K.Ident) || is_k(p, K.Star) || is_k(p, K.LBrack) || is_k(p, K.Bang) || is_k(p, K.Lt)) { parse_type(p); eat(p, K.Comma) } else { break } }
+            eat(p, K.Gt)
+        }
         if (is_k(p, K.LBrace)) {
-            // struct literal
             next_tok(p)
             skip_nl(p)
             while (!is_k(p, K.RBrace) && !is_k(p, K.Eof)) {
@@ -222,11 +276,23 @@ fn parse_expr(*P p) {
         next_tok(p)
         return
     }
-    if (is_ident(p, "as")) { next_tok(p); if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "cast"); next_tok(p) } }
-    while (is_k(p, K.Plus) || is_k(p, K.Minus) || is_k(p, K.Star) || is_k(p, K.Slash) || is_k(p, K.EqEq) || is_k(p, K.BangEq) || is_k(p, K.Lt) || is_k(p, K.LtEq) || is_k(p, K.Gt) || is_k(p, K.GtEq) || is_k(p, K.AmpAmp) || is_k(p, K.PipePipe)) {
+    if (is_ident(p, "as")) {
+        next_tok(p)
+        if (is_k(p, K.Star)) { next_tok(p) }
+        if (is_k(p, K.LBrack)) { next_tok(p); eat(p, K.RBrack) }
+        if (is_k(p, K.Ident)) { emit(p, "cast"); next_tok(p) }
+        if (is_k(p, K.Lt)) { next_tok(p); while (!is_k(p, K.Gt) && !is_k(p, K.Eof)) { if (is_k(p, K.Ident) || is_k(p, K.Star) || is_k(p, K.LBrack) || is_k(p, K.Bang) || is_k(p, K.Lt)) { parse_type(p); eat(p, K.Comma) } else { break } }; eat(p, K.Gt) }
+    }
+    while (is_k(p, K.Plus) || is_k(p, K.Minus) || is_k(p, K.Star) || is_k(p, K.Slash) || is_k(p, K.Percent) || is_k(p, K.EqEq) || is_k(p, K.BangEq) || is_k(p, K.Lt) || is_k(p, K.LtEq) || is_k(p, K.Gt) || is_k(p, K.GtEq) || is_k(p, K.AmpAmp) || is_k(p, K.PipePipe)) {
         next_tok(p)
         parse_expr(p)
-        if (is_ident(p, "as")) { next_tok(p); if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "cast"); next_tok(p) } }
+        if (is_ident(p, "as")) {
+            next_tok(p)
+            if (is_k(p, K.Star)) { next_tok(p) }
+            if (is_k(p, K.LBrack)) { next_tok(p); eat(p, K.RBrack) }
+            if (is_k(p, K.Ident)) { emit(p, "cast"); next_tok(p) }
+            if (is_k(p, K.Lt)) { next_tok(p); while (!is_k(p, K.Gt) && !is_k(p, K.Eof)) { if (is_k(p, K.Ident) || is_k(p, K.Star) || is_k(p, K.LBrack) || is_k(p, K.Bang) || is_k(p, K.Lt)) { parse_type(p); eat(p, K.Comma) } else { break } }; eat(p, K.Gt) }
+        }
     }
 }
 
@@ -243,26 +309,78 @@ fn parse_block(*P p) {
     println "}}"
 }
 
+fn parse_for(*P p) {
+    next_tok(p)
+    if (!eat(p, K.LParen)) { err(p, "expected ("); return }
+    if (!is_k(p, K.Semi)) {
+        if (is_k(p, K.Star)) {
+            next_tok(p); if (is_k(p, K.Ident)) { emit(p, "ptrtype"); next_tok(p) }; if (is_k(p, K.Lt)) { next_tok(p); while (!is_k(p, K.Gt) && !is_k(p, K.Eof)) { if (is_k(p, K.Ident) || is_k(p, K.Star) || is_k(p, K.LBrack) || is_k(p, K.Bang) || is_k(p, K.Lt)) { parse_type(p); eat(p, K.Comma) } else { break } }; eat(p, K.Gt) }; if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p) }; if (eat(p, K.Eq)) { parse_expr(p) }; println "decl"
+        } else if (is_k(p, K.Ident)) {
+            emit(p, "forinit"); next_tok(p)
+            if (is_k(p, K.Lt)) { next_tok(p); while (!is_k(p, K.Gt) && !is_k(p, K.Eof)) { if (is_k(p, K.Ident) || is_k(p, K.Star) || is_k(p, K.LBrack) || is_k(p, K.Bang) || is_k(p, K.Lt)) { parse_type(p); eat(p, K.Comma) } else { break } }; eat(p, K.Gt) }
+            if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p); if (eat(p, K.Eq)) { parse_expr(p) }; println "decl" }
+            else {
+                while (is_k(p, K.Dot) || is_k(p, K.Arrow) || is_k(p, K.LBrack)) { if (is_k(p, K.Dot) || is_k(p, K.Arrow)) { next_tok(p); if (is_k(p, K.Ident)) { next_tok(p) } else { break } } else { next_tok(p); parse_expr(p); eat(p, K.RBrack) } }
+                if (eat(p, K.Eq)) { parse_expr(p) }
+                if (is_k(p, K.Plus) || is_k(p, K.Minus) || is_k(p, K.Star) || is_k(p, K.Slash) || is_k(p, K.Percent)) { next_tok(p); eat(p, K.Eq); parse_expr(p) }
+            }
+        } else { parse_expr(p) }
+    }
+    if (eat(p, K.Semi)) {
+        if (!is_k(p, K.Semi)) { parse_expr(p) }
+        eat(p, K.Semi)
+        if (!is_k(p, K.RParen)) {
+            parse_expr(p)
+            if (eat(p, K.Eq)) { parse_expr(p) }
+            if (is_k(p, K.Plus) || is_k(p, K.Minus) || is_k(p, K.Star) || is_k(p, K.Slash) || is_k(p, K.Percent)) { next_tok(p); if (eat(p, K.Eq)) { parse_expr(p) } }
+        }
+        eat(p, K.RParen)
+        parse_block(p)
+        return
+    }
+    if (is_ident(p, "in")) { next_tok(p); parse_expr(p) }
+    eat(p, K.RParen)
+    parse_block(p)
+}
+
 fn parse_stmt(*P p) {
     skip_nl(p)
-    if (is_ident(p, "return")) { println "return"; next_tok(p); if (!is_k(p, K.Newline) && !is_k(p, K.RBrace)) { parse_expr(p) }; return }
-    if (is_ident(p, "if")) { println "if"; next_tok(p); if (eat(p, K.LParen)) { parse_expr(p); eat(p, K.RParen) } else { parse_expr(p) }; parse_block(p); skip_nl(p); if (is_ident(p, "else")) { println "else"; next_tok(p); if (is_ident(p, "if")) { parse_stmt(p) } else { parse_block(p) } }; return }
+    if (is_ident(p, "let")) { next_tok(p); if (is_ident(p, "mut")) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "let"); next_tok(p) }; if (eat(p, K.Eq)) { parse_expr(p) }; return }
+    if (is_ident(p, "return")) { println "return"; next_tok(p); if (!is_k(p, K.Newline) && !is_k(p, K.RBrace) && !is_k(p, K.Semi)) { parse_expr(p) }; return }
+    if (is_ident(p, "if")) { println "if"; next_tok(p); if (eat(p, K.LParen)) { parse_expr(p); eat(p, K.RParen) } else { parse_expr(p) }; parse_block(p); skip_nl(p); while (is_ident(p, "else")) { println "else"; next_tok(p); if (is_ident(p, "if")) { println "if"; next_tok(p); if (eat(p, K.LParen)) { parse_expr(p); eat(p, K.RParen) } else { parse_expr(p) }; parse_block(p); skip_nl(p) } else { parse_block(p); break } }; return }
     if (is_ident(p, "while")) { println "while"; next_tok(p); if (eat(p, K.LParen)) { parse_expr(p); eat(p, K.RParen) } else { parse_expr(p) }; parse_block(p); return }
+    if (is_ident(p, "for")) { parse_for(p); return }
+    if (is_ident(p, "loop")) { println "loop"; next_tok(p); parse_block(p); return }
+    if (is_ident(p, "break")) { next_tok(p); println "break"; return }
+    if (is_ident(p, "continue")) { next_tok(p); println "continue"; return }
+    if (is_ident(p, "defer")) { next_tok(p); parse_expr(p); println "defer"; return }
+    if (is_ident(p, "fail")) { next_tok(p); parse_expr(p); println "fail"; return }
     if (is_ident(p, "println") || is_ident(p, "print")) { emit(p, "print"); next_tok(p); if (!is_k(p, K.Newline) && !is_k(p, K.RBrace)) { parse_expr(p); while (eat(p, K.Comma)) { parse_expr(p) } }; return }
     if (is_ident(p, "match")) {
         println "match"; next_tok(p); if (eat(p, K.LParen)) { parse_expr(p); eat(p, K.RParen) } else { parse_expr(p) }
         if (eat(p, K.LBrace)) { skip_nl(p); while (!is_k(p, K.RBrace) && !is_k(p, K.Eof)) { emit(p, "arm"); while (!is_k(p, K.Colon) && !is_k(p, K.LBrace) && !is_k(p, K.Newline) && !is_k(p, K.Eof)) { next_tok(p) }; eat(p, K.Colon); if (is_k(p, K.LBrace)) { parse_block(p) } else { parse_stmt(p) }; skip_nl(p) }; eat(p, K.RBrace) }
         return
     }
-    if (is_k(p, K.Star)) { next_tok(p); if (is_k(p, K.Ident)) { emit(p, "ptrtype"); next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p) }; if (eat(p, K.Eq)) { parse_expr(p) }; return }
+    if (is_k(p, K.Star)) { next_tok(p); if (is_k(p, K.Ident)) { emit(p, "ptrtype"); next_tok(p) }; if (is_k(p, K.Lt)) { next_tok(p); while (!is_k(p, K.Gt) && !is_k(p, K.Eof)) { if (is_k(p, K.Ident) || is_k(p, K.Star) || is_k(p, K.LBrack) || is_k(p, K.Bang) || is_k(p, K.Lt)) { parse_type(p); eat(p, K.Comma) } else { break } }; eat(p, K.Gt) }; if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p) }; if (eat(p, K.Eq)) { parse_expr(p) }; return }
     if (is_k(p, K.Ident)) {
         emit(p, "stmt")
         next_tok(p)
+        if (is_k(p, K.Lt)) { next_tok(p); while (!is_k(p, K.Gt) && !is_k(p, K.Eof)) { if (is_k(p, K.Ident) || is_k(p, K.Star) || is_k(p, K.LBrack) || is_k(p, K.Bang) || is_k(p, K.Lt)) { parse_type(p); eat(p, K.Comma) } else { break } }; eat(p, K.Gt) }
         if (is_k(p, K.Star)) { next_tok(p) }
         if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p); if (eat(p, K.Eq)) { parse_expr(p) }; return }
         if (eat(p, K.Eq)) { parse_expr(p); return }
+        if (is_k(p, K.Plus) || is_k(p, K.Minus) || is_k(p, K.Star) || is_k(p, K.Slash) || is_k(p, K.Percent)) { next_tok(p); if (eat(p, K.Eq)) { parse_expr(p); println "assign"; return } }
         if (is_k(p, K.LParen)) { next_tok(p); if (!is_k(p, K.RParen)) { parse_expr(p); while (eat(p, K.Comma)) { parse_expr(p) } }; eat(p, K.RParen); println "call"; return }
-        if (is_k(p, K.Dot) || is_k(p, K.Arrow)) { while (is_k(p, K.Dot) || is_k(p, K.Arrow)) { next_tok(p); if (is_k(p, K.Ident)) { emit(p, "field"); next_tok(p) } else { break } }; if (eat(p, K.Eq)) { parse_expr(p); return }; if (is_k(p, K.LParen)) { next_tok(p); if (!is_k(p, K.RParen)) { parse_expr(p); while (eat(p, K.Comma)) { parse_expr(p) } }; eat(p, K.RParen); println "call" }; return }
+        if (is_k(p, K.Dot) || is_k(p, K.Arrow) || is_k(p, K.LBrack)) {
+            while (is_k(p, K.Dot) || is_k(p, K.Arrow) || is_k(p, K.LBrack)) {
+                if (is_k(p, K.Dot) || is_k(p, K.Arrow)) { next_tok(p); if (is_k(p, K.Ident)) { emit(p, "field"); next_tok(p) } else { break } }
+                else { next_tok(p); parse_expr(p); eat(p, K.RBrack); println "index" }
+            }
+            if (eat(p, K.Eq)) { parse_expr(p); return }
+            if (is_k(p, K.Plus) || is_k(p, K.Minus) || is_k(p, K.Star) || is_k(p, K.Slash) || is_k(p, K.Percent)) { next_tok(p); if (eat(p, K.Eq)) { parse_expr(p); println "assign"; return } }
+            if (is_k(p, K.LParen)) { next_tok(p); if (!is_k(p, K.RParen)) { parse_expr(p); while (eat(p, K.Comma)) { parse_expr(p) } }; eat(p, K.RParen); println "call" }
+            return
+        }
         return
     }
     next_tok(p)
@@ -274,14 +392,52 @@ fn parse_top(*P p) {
         if (is_ident(p, "using")) { next_tok(p); if (is_k(p, K.Lt)) { next_tok(p); if (is_k(p, K.Ident)) { emit(p, "using"); next_tok(p) }; if (is_k(p, K.Gt)) { next_tok(p) } } else if (is_k(p, K.Str)) { emit(p, "using"); next_tok(p) }; if (is_ident(p, "as")) { next_tok(p); if (is_k(p, K.Ident)) { emit(p, "as"); next_tok(p) } }; return }
         err(p, "bad directive"); return
     }
-    if (is_ident(p, "fn")) { next_tok(p); emit(p, "fn"); if (is_k(p, K.Ident)) { next_tok(p) }; if (eat(p, K.LParen)) { while (!is_k(p, K.RParen) && !is_k(p, K.Eof)) { if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "param"); next_tok(p) }; if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p) }; eat(p, K.Comma) }; eat(p, K.RParen) }; if (is_k(p, K.Arrow)) { next_tok(p); if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "ret"); next_tok(p) } }; parse_block(p); return }
+    if (is_ident(p, "use") || is_ident(p, "import") || is_ident(p, "module")) {
+        emit(p, "directive"); next_tok(p)
+        while (!is_k(p, K.Newline) && !is_k(p, K.RBrace) && !is_k(p, K.Eof) && !is_k(p, K.Semi)) { next_tok(p) }
+        return
+    }
+    if (is_ident(p, "const") || is_ident(p, "static") || is_ident(p, "global") || is_ident(p, "let")) {
+        emit(p, "global"); next_tok(p)
+        if (is_ident(p, "mut")) { next_tok(p) }
+        if (is_k(p, K.Star)) { next_tok(p) }
+        if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p) }
+        if (is_k(p, K.Lt)) { next_tok(p); while (!is_k(p, K.Gt) && !is_k(p, K.Eof)) { if (is_k(p, K.Ident) || is_k(p, K.Star) || is_k(p, K.LBrack) || is_k(p, K.Bang) || is_k(p, K.Lt)) { parse_type(p); eat(p, K.Comma) } else { break } }; eat(p, K.Gt) }
+        if (is_k(p, K.Ident)) { emit(p, "name2"); next_tok(p) }
+        if (eat(p, K.Eq)) { parse_expr(p) }
+        return
+    }
+    if (is_ident(p, "fn")) {
+        next_tok(p); emit(p, "fn"); if (is_k(p, K.Ident)) { next_tok(p) }
+        if (is_k(p, K.Lt)) { next_tok(p); while (!is_k(p, K.Gt) && !is_k(p, K.Eof)) { if (is_k(p, K.Ident)) { emit(p, "typeparam"); next_tok(p) }; eat(p, K.Comma) }; eat(p, K.Gt) }
+        if (eat(p, K.LParen)) {
+            while (!is_k(p, K.RParen) && !is_k(p, K.Eof)) {
+                if (is_k(p, K.Dot)) { next_tok(p); if (is_k(p, K.Dot)) { next_tok(p) }; if (is_k(p, K.Dot)) { next_tok(p) }; println "vararg"; eat(p, K.Comma); continue }
+                if (is_ident(p, "mut")) { next_tok(p) }
+                if (is_k(p, K.Bang)) { next_tok(p) }
+                if (is_k(p, K.Star)) { next_tok(p) }
+                if (is_k(p, K.LBrack)) { next_tok(p); eat(p, K.RBrack) }
+                if (is_k(p, K.Ident)) { emit(p, "param"); next_tok(p) }
+                if (is_k(p, K.Lt)) { next_tok(p); while (!is_k(p, K.Gt) && !is_k(p, K.Eof)) { if (is_k(p, K.Ident) || is_k(p, K.Star) || is_k(p, K.LBrack) || is_k(p, K.Bang) || is_k(p, K.Lt)) { parse_type(p); eat(p, K.Comma) } else { break } }; eat(p, K.Gt) }
+                if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p) }
+                eat(p, K.Comma)
+            }
+            eat(p, K.RParen)
+        }
+        if (is_k(p, K.Arrow)) { next_tok(p); parse_type(p) }
+        parse_block(p)
+        return
+    }
     if (is_ident(p, "struct")) {
         next_tok(p); emit(p, "struct"); if (is_k(p, K.Ident)) { next_tok(p) }
+        if (is_k(p, K.Lt)) { next_tok(p); while (!is_k(p, K.Gt) && !is_k(p, K.Eof)) { if (is_k(p, K.Ident)) { emit(p, "typeparam"); next_tok(p) }; eat(p, K.Comma) }; eat(p, K.Gt) }
         if (eat(p, K.LBrace)) {
             skip_nl(p)
             while (!is_k(p, K.RBrace) && !is_k(p, K.Eof)) {
                 if (is_k(p, K.Star)) { next_tok(p) }
+                if (is_k(p, K.LBrack)) { next_tok(p); eat(p, K.RBrack) }
                 if (is_k(p, K.Ident)) { emit(p, "field"); next_tok(p) }
+                if (is_k(p, K.Lt)) { next_tok(p); while (!is_k(p, K.Gt) && !is_k(p, K.Eof)) { if (is_k(p, K.Ident) || is_k(p, K.Star) || is_k(p, K.LBrack) || is_k(p, K.Bang) || is_k(p, K.Lt)) { parse_type(p); eat(p, K.Comma) } else { break } }; eat(p, K.Gt) }
                 if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p) }
                 while (eat(p, K.Semi)) { }
                 skip_nl(p)
@@ -292,11 +448,12 @@ fn parse_top(*P p) {
     }
     if (is_ident(p, "enum")) {
         next_tok(p); emit(p, "enum"); if (is_k(p, K.Ident)) { next_tok(p) }
+        if (is_k(p, K.Lt)) { next_tok(p); while (!is_k(p, K.Gt) && !is_k(p, K.Eof)) { if (is_k(p, K.Ident)) { emit(p, "typeparam"); next_tok(p) }; eat(p, K.Comma) }; eat(p, K.Gt) }
         if (eat(p, K.LBrace)) {
             skip_nl(p)
             while (!is_k(p, K.RBrace) && !is_k(p, K.Eof)) {
                 if (is_k(p, K.Ident)) { emit(p, "variant"); next_tok(p) }
-                if (eat(p, K.LParen)) { if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "payload"); next_tok(p) }; eat(p, K.RParen) }
+                if (eat(p, K.LParen)) { while (!is_k(p, K.RParen) && !is_k(p, K.Eof)) { parse_type(p); eat(p, K.Comma) }; eat(p, K.RParen) }
                 eat(p, K.Comma)
                 while (eat(p, K.Semi)) { }
                 skip_nl(p)
@@ -314,8 +471,16 @@ fn parse_top(*P p) {
             while (!is_k(p, K.RBrace) && !is_k(p, K.Eof)) {
                 if (is_ident(p, "fn")) {
                     next_tok(p); emit(p, "extern_fn"); if (is_k(p, K.Ident)) { next_tok(p) }
-                    if (eat(p, K.LParen)) { while (!is_k(p, K.RParen) && !is_k(p, K.Eof)) { if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "param"); next_tok(p) }; if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p) }; eat(p, K.Comma) }; eat(p, K.RParen) }
-                    if (is_k(p, K.Arrow)) { next_tok(p); if (is_k(p, K.Star)) { next_tok(p) }; if (is_k(p, K.Ident)) { next_tok(p) } }
+                    if (eat(p, K.LParen)) {
+                        while (!is_k(p, K.RParen) && !is_k(p, K.Eof)) {
+                            if (is_k(p, K.Dot)) { next_tok(p); if (is_k(p, K.Dot)) { next_tok(p) }; if (is_k(p, K.Dot)) { next_tok(p) }; println "vararg"; eat(p, K.Comma); continue }
+                            parse_type(p)
+                            if (is_k(p, K.Ident)) { emit(p, "name"); next_tok(p) }
+                            eat(p, K.Comma)
+                        }
+                        eat(p, K.RParen)
+                    }
+                    if (is_k(p, K.Arrow)) { next_tok(p); parse_type(p) }
                 } else { next_tok(p) }
                 while (eat(p, K.Semi)) { }
                 skip_nl(p)
