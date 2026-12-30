@@ -1431,6 +1431,36 @@ fn sym_ret(*Sym tab, i64 count, *u8 name, i32 kind) -> i32 {
     return 0
 }
 
+fn local_add_name(*u8 buf, i64 len, *u8 name) -> i64 {
+    i64 n = st.str_length(name)
+    i64 i = 0
+    while (i < n) { *u8 sp = (name as i64 + i) as *u8; *u8 dp = (buf as i64 + len) as *u8; *dp = *sp; len = len + 1; i = i + 1 }
+    *u8 dp = (buf as i64 + len) as *u8
+    *dp = 10
+    len = len + 1
+    return len
+}
+
+fn cg_is_local_name(*u8 buf, i64 len, *u8 name) -> bool {
+    i64 n = st.str_length(name)
+    i64 i = 0
+    while (i + n <= len) {
+        bool ok = true
+        i64 j = 0
+        while (j < n) {
+            *u8 p = (buf as i64 + i + j) as *u8
+            *u8 q = (name as i64 + j) as *u8
+            if (*p != *q) { ok = false; j = n } else { j = j + 1 }
+        }
+        if (ok) {
+            *u8 endc = (buf as i64 + i + n) as *u8
+            if (*endc == 10) { return true }
+        }
+        while (i < len) { *u8 p = (buf as i64 + i) as *u8; i = i + 1; if (*p == 10) { break } }
+    }
+    return false
+}
+
 fn sem_is_builtin(*u8 name) -> bool {
     if (st.str_equal(name, "println")) { return true }
     if (st.str_equal(name, "print")) { return true }
@@ -1556,8 +1586,30 @@ fn sem_check(*u8 src, i64 src_n) -> bool {
             next_tok(&p)
             *u8 fnm = emit_copy_name(&p)
             next_tok(&p) // name
-            // skip params
-            if (is_k(&p, K.KLParen)) { next_tok(&p); while (!is_k(&p, K.KRParen) && !is_k(&p, K.KEof)) { next_tok(&p) }; if (is_k(&p, K.KRParen)) { next_tok(&p) } }
+            *u8 localbuf = alloc(4096)
+            *localbuf = 0
+            i64 local_len = 0
+            // parse params into local scope
+            if (is_k(&p, K.KLParen)) {
+                next_tok(&p)
+                while (!is_k(&p, K.KRParen) && !is_k(&p, K.KEof)) {
+                    if (is_k(&p, K.KDot)) { next_tok(&p); if (is_k(&p, K.KDot)) { next_tok(&p) }; if (is_k(&p, K.KDot)) { next_tok(&p) }; if (is_k(&p, K.KComma)) { next_tok(&p) }; continue }
+                    *u8 pname = 0 as *u8
+                    if (is_k(&p, K.KStar)) { next_tok(&p) }
+                    if (is_k(&p, K.KIdent)) {
+                        *u8 t1 = emit_copy_name(&p); next_tok(&p)
+                        if (is_k(&p, K.KIdent)) { pname = emit_copy_name(&p); next_tok(&p) }
+                        else { pname = t1 }
+                    }
+                    if (pname != 0 as *u8) {
+                        // duplicate param check
+                        if (cg_is_local_name(localbuf, local_len, pname)) { print "error: duplicate param: "; println pname; return false }
+                        local_len = local_add_name(localbuf, local_len, pname)
+                    }
+                    if (is_k(&p, K.KComma)) { next_tok(&p) } else { if (!is_k(&p, K.KRParen) && !is_k(&p, K.KEof)) { next_tok(&p) } }
+                }
+                if (is_k(&p, K.KRParen)) { next_tok(&p) }
+            }
             i32 fn_ret = ty_void()
             if (is_k(&p, K.KArrow)) {
                 next_tok(&p)
@@ -1580,6 +1632,11 @@ fn sem_check(*u8 src, i64 src_n) -> bool {
                                 print "error: void function returns value: "; println fnm
                                 return false
                             }
+                            continue
+                        }
+                        if (st.str_equal(nm, "let")) {
+                            if (is_ident(&p, "mut")) { next_tok(&p) }
+                            if (is_k(&p, K.KIdent)) { *u8 ln = emit_copy_name(&p); local_len = local_add_name(localbuf, local_len, ln) }
                             continue
                         }
                         if (is_k(&p, K.KLParen)) {
