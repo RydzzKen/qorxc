@@ -1729,6 +1729,92 @@ grep -q "only \`!T\` supports" "$tmpdir/hs_f2_erroptbind.err" || fail "selfhost 
 pass "selfhost optional cannot bind error payload"
 pass "selfhost error model parity"
 
+echo "== selfhost module/ffi/runtime/target parity (M8d5-F3) =="
+# M8d5-F3: selfhost parity for builtin modules/io writes, atomics, function pointer
+# values, and freestanding/target kernel build.
+
+cat > "$tmpdir/hs_f3_m4.qrx" << 'Q'
+#using <io>
+extern "C" {
+    fn puts(*i8 s) -> i32
+}
+fn main() -> i32 {
+    defer println "done"
+    puts("hello from C ffi")
+    io.stderr <- "stderr line\n"
+    return 0
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f3_m4.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f3_m4_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5f3_m4.log 2>&1
+hs_f3_m4_out="$($tmpdir/hs_f3_m4_out 2>"$tmpdir/hs_f3_m4.stderr")"
+hs_f3_m4_err="$(cat "$tmpdir/hs_f3_m4.stderr")"
+assert_eq "selfhost F3 io/extern/defer stdout" "$(printf 'hello from C ffi\ndone')" "$hs_f3_m4_out"
+assert_eq "selfhost F3 io stderr write" "stderr line" "$hs_f3_m4_err"
+
+cat > "$tmpdir/hs_f3_atom.qrx" << 'Q'
+fn main() -> i32 {
+    i32 x = 0
+    atomic_store(&x, 41)
+    atomic_add(&x, 1)
+    i32 v = atomic_load(&x)
+    println v
+    return 0
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f3_atom.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f3_atom_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5f3_atom.log 2>&1
+hs_f3_atom="$($tmpdir/hs_f3_atom_out 2>&1)"
+assert_eq "selfhost F3 atomics" "42" "$hs_f3_atom"
+
+cat > "$tmpdir/hs_f3_thread.qrx" << 'Q'
+extern "C" {
+    fn pthread_create(*i64 thread, *u8 attr, *u8 start_routine, *u8 arg) -> i32
+    fn pthread_join(i64 thread, *u8 retval) -> i32
+}
+fn worker(*u8 arg) -> *u8 {
+    println "hello from thread"
+    return 0 as *u8
+}
+fn main() -> i32 {
+    i64 tid = 0
+    i32 rc = pthread_create(&tid, 0 as *u8, worker, 0 as *u8)
+    if (rc != 0) {
+        println "pthread_create failed"
+        return 1
+    }
+    pthread_join(tid, 0 as *u8)
+    println "joined"
+    return 0
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f3_thread.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f3_thread_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5f3_thread.log 2>&1
+hs_f3_thread="$($tmpdir/hs_f3_thread_out 2>&1)"
+assert_eq "selfhost F3 thread/function pointer arg" "$(printf 'hello from thread\njoined')" "$hs_f3_thread"
+
+cat > "$tmpdir/hs_f3_kernel.qrx" << 'Q'
+#using <core/cpu>
+
+#[packed]
+struct VgaEntry {
+    u8 ascii
+    u8 color
+}
+
+#[no_mangle]
+fn kernel_main() {
+    volatile *VgaEntry vga = 0xb8000 as *VgaEntry
+    vga->ascii = 'K'
+    vga->color = 0x1F
+
+    while (true) {
+        cpu.halt()
+    }
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f3_kernel.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f3_kernel.o" "$tmpdir/qorxselfc" --freestanding --target i386-unknown-none >/tmp/qorxselfc_m8d5f3_kernel.log 2>&1
+[ -s "$tmpdir/hs_f3_kernel.o" ] || fail "selfhost F3 freestanding kernel object"
+grep -q 'target triple = "i386-unknown-none"' "$tmpdir/hs_f3_kernel.ll" || fail "selfhost F3 freestanding target triple"
+pass "selfhost module/ffi/runtime/target parity"
+
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
   cargo test --quiet -- --nocapture >/dev/null
