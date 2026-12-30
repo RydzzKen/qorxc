@@ -56,6 +56,7 @@ M4 includes local module loading (`#using "./file.qrx"`), namespace/alias module
 | M8d3 | Self-hosted frontend prototype | Lexer + parser written in Qorx can parse a compiler subset and emit diagnostics/AST dumps | `[x]` |
 | M8d4 | Self-hosted codegen/driver bootstrap | Qorx-written compiler subset can emit LLVM IR and drive clang for simple programs | `[ ]` |
 | M8d5 | Full self-host | Qorx-written compiler can build the current compiler and pass the test suite | `[x]` bootstrap (A-F5 done) |
+| M8e | Self-host compiler drop-in and global install | Self-hosted compiler reaches CLI/workflow parity for applicable `qorxc` use cases, can compile/run Qorx projects from any directory, and is installable as a global default compiler | `[ ]` |
 
 M6 bootstrap ships `std/net.qrx`, `std/alloc.qrx`, `std/core/simd.qrx`, and `std/process.qrx` with examples. APIs may become method-based/lower-level later.
 
