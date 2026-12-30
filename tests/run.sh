@@ -1304,6 +1304,211 @@ if ! grep -q "returns no value" /tmp/qorxselfc_sem4.log; then
 fi
 pass "selfhost semantic return check"
 
+echo "== selfhost codegen parity (M8d5-C) =="
+# M8d5-C: LLVM codegen parity for struct/enum/match/ptr/arrays/slices/casts/calls/extern
+cat > "$tmpdir/hs_m8d5c.qrx" << 'Q'
+extern "C" {
+    fn malloc(i64 n) -> *u8
+    fn free(*u8 p)
+    fn abs(i32 x) -> i32
+    fn strlen(*u8 s) -> i64
+    fn printf(*u8 fmt, ...) -> i32
+}
+
+struct Inner {
+    i32 a
+    i64 b
+}
+struct Outer {
+    Inner in
+    *i32 ptr
+    [3]i32 arr
+}
+enum Color { Red, Green = 5, Blue }
+enum Value { Num(i64), Pair(Inner), None }
+
+fn add5(i64 a, i64 b, i64 c, i64 d, i64 e) -> i64 {
+    return a + b + c + d + e
+}
+fn make_inner(i32 a, i64 b) -> Inner {
+    return Inner { a: a, b: b }
+}
+fn bump([3]i32 a) -> i64 {
+    a[0] = 99
+    return a[0] + a[1] + a[2]
+}
+fn sum_slice([]i32 s, i64 n) -> i64 {
+    i64 total = 0
+    i64 i = 0
+    while (i < n) {
+        total = total + s[i]
+        i = i + 1
+    }
+    return total
+}
+fn value_num(Value v) -> i64 {
+    match (v) {
+        Value.Num(n): { return n }
+        Value.Pair(p): { return p.a as i64 + p.b }
+        _: { return 0 }
+    }
+    return 0
+}
+fn main() -> i32 {
+    Inner x = make_inner(7, 9000000000)
+    println x.a
+    println x.b
+    *Inner xp = &x
+    xp->a = 8
+    println x.a
+    Outer o
+    o.in = x
+    o.arr[0] = 10
+    o.arr[1] = 20
+    o.arr[2] = 30
+    println o.in.a
+    println o.in.b
+    println o.arr[1]
+    println sizeof(Inner)
+    println alignof(Inner)
+    println bump(o.arr)
+    println o.arr[0]
+    println sum_slice(o.arr[:], 3)
+    o.ptr = malloc(12) as *i32
+    o.ptr[0] = 100
+    o.ptr[1] = 200
+    o.ptr[2] = 300
+    println o.ptr[2]
+    println *((o.ptr as i64 + 4) as *i32)
+    free(o.ptr as *u8)
+    i64 z = 5
+    *i64 zp = &z
+    *zp = 11
+    println z
+    println add5(1, 2, 3, 4, 5)
+    println strlen("abcd")
+    println abs(-42 as i32)
+    Color c = Color.Green
+    match (c) {
+        Color.Red => { println 1 }
+        Color.Green: { println 2 }
+        Color.Blue => { println 3 }
+    }
+    Value v = Value.Num(42)
+    println value_num(v)
+    Value v2 = Value.Pair(make_inner(5, 6))
+    println value_num(v2)
+    Value v3 = Value.None
+    println value_num(v3)
+    match (v2) {
+        Value.Pair(p): { println p.a; println p.b }
+        _: { println 0 }
+    }
+    bool ok = (3 < 4) && (5 > 2)
+    println ok
+    println !ok
+    i32 small = 255 as i8
+    println small
+    u8 byte = 300 as u8
+    println byte as i64
+    printf("abi %lld %s\n", 77, "ok")
+    return 0
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_m8d5c.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_m8d5c_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5c.log 2>&1
+hs_m8d5c_out="$($tmpdir/hs_m8d5c_out 2>&1)"
+assert_eq "selfhost codegen parity" "$(printf '7\n9000000000\n8\n8\n9000000000\n20\n16\n8\n149\n10\n60\n300\n200\n11\n15\n4\n42\n2\n42\n11\n0\n5\n6\ntrue\nfalse\n-1\n44\nabi 77 ok')" "$hs_m8d5c_out"
+pass "selfhost codegen parity"
+
+echo "== selfhost module import/build flow (M8d5-D) =="
+cat > "$tmpdir/hs_mod_math.qrx" << 'Q'
+fn add2(i32 a, i32 b) -> i32 {
+    return a + b
+}
+Q
+cat > "$tmpdir/hs_mod_use.qrx" << 'Q'
+#using "./hs_mod_math.qrx"
+
+fn main() -> i32 {
+    println add2(20, 22)
+    return 0
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_mod_use.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_mod_use_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5d1.log 2>&1
+hs_mod_out="$($tmpdir/hs_mod_use_out 2>&1)"
+assert_eq "selfhost module import" "42" "$hs_mod_out"
+
+cat > "$tmpdir/hs_mod_alias_use.qrx" << 'Q'
+#using "./hs_mod_math.qrx" as m
+
+fn main() -> i32 {
+    println m.add2(20, 22)
+    return 0
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_mod_alias_use.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_mod_alias_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5d2.log 2>&1
+hs_mod_alias_out="$($tmpdir/hs_mod_alias_out 2>&1)"
+assert_eq "selfhost module alias" "42" "$hs_mod_alias_out"
+
+cat > "$tmpdir/hs_mod_from_use.qrx" << 'Q'
+#from "./hs_mod_math.qrx" using { add2 as plus }
+
+fn main() -> i32 {
+    println plus(20, 22)
+    return 0
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_mod_from_use.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_mod_from_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5d3.log 2>&1
+hs_mod_from_out="$($tmpdir/hs_mod_from_out 2>&1)"
+assert_eq "selfhost module from" "42" "$hs_mod_from_out"
+
+cat > "$tmpdir/hs_mod_mid.qrx" << 'Q'
+#using "./hs_mod_math.qrx"
+
+fn add3(i32 a, i32 b, i32 c) -> i32 {
+    return add2(add2(a, b), c)
+}
+Q
+cat > "$tmpdir/hs_mod_trans.qrx" << 'Q'
+#using "./hs_mod_mid.qrx"
+
+fn main() -> i32 {
+    println add3(10, 20, 12)
+    return 0
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_mod_trans.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_mod_trans_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5d4.log 2>&1
+hs_mod_trans_out="$($tmpdir/hs_mod_trans_out 2>&1)"
+assert_eq "selfhost transitive module import" "42" "$hs_mod_trans_out"
+
+cat > "$tmpdir/hs_mod_std.qrx" << 'Q'
+#using <string> as st
+
+fn main() -> i32 {
+    println st.str_length("qorx")
+    println st.str_equal("ab", "ab")
+    println st.str_equal("ab", "ac")
+    return 0
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_mod_std.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_mod_std_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5d5.log 2>&1
+hs_mod_std_out="$($tmpdir/hs_mod_std_out 2>&1)"
+assert_eq "selfhost std module import" "$(printf '4\ntrue\nfalse')" "$hs_mod_std_out"
+
+cat > "$tmpdir/hs_cli.qrx" << 'Q'
+fn main() -> i32 {
+    println "cli-ok"
+    return 0
+}
+Q
+"$tmpdir/qorxselfc" "$tmpdir/hs_cli.qrx" --emit-llvm -o "$tmpdir/hs_cli_emit" >/tmp/qorxselfc_m8d5d6.log 2>&1
+[ -f "$tmpdir/hs_cli_emit.ll" ] || fail "selfhost --emit-llvm output"
+grep -q "define " "$tmpdir/hs_cli_emit.ll" || fail "selfhost --emit-llvm has IR"
+"$tmpdir/qorxselfc" "$tmpdir/hs_cli.qrx" -o "$tmpdir/hs_cli_bin" >/tmp/qorxselfc_m8d5d7.log 2>&1
+hs_cli_bin_out="$($tmpdir/hs_cli_bin 2>&1)"
+assert_eq "selfhost cli -o build" "cli-ok" "$hs_cli_bin_out"
+pass "selfhost module import/build flow"
+
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
   cargo test --quiet -- --nocapture >/dev/null
