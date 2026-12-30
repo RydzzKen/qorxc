@@ -1517,6 +1517,13 @@ env QORX_SELFHOST_INPUT="selfhost/src/compiler.qrx" QORX_SELFHOST_OUT="$tmpdir/q
 env QORX_SELFHOST_INPUT="$tmpdir/hs_cli.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_gen2_cli" "$tmpdir/qorxselfc_gen2" >/tmp/qorxselfc_m8d5e_run.log 2>&1
 hs_gen2_cli_out="$("$tmpdir/hs_gen2_cli" 2>&1)"
 assert_eq "selfhost generated compiler" "cli-ok" "$hs_gen2_cli_out"
+
+# M8d5-F5: fixed-point self-build (gen2 -> gen3) remains stable.
+env QORX_SELFHOST_INPUT="selfhost/src/compiler.qrx" QORX_SELFHOST_OUT="$tmpdir/qorxselfc_gen3" "$tmpdir/qorxselfc_gen2" >/tmp/qorxselfc_m8d5f5_gen3.log 2>&1
+[ -x "$tmpdir/qorxselfc_gen3" ] || fail "selfhost fixed-point gen3 output"
+env QORX_SELFHOST_INPUT="$tmpdir/hs_cli.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_gen3_cli" "$tmpdir/qorxselfc_gen3" >/tmp/qorxselfc_m8d5f5_run.log 2>&1
+hs_gen3_cli_out="$("$tmpdir/hs_gen3_cli" 2>&1)"
+assert_eq "selfhost fixed-point compiler" "cli-ok" "$hs_gen3_cli_out"
 pass "selfhost bootstrap self-build"
 
 echo "== selfhost core language parity (M8d5-F1) =="

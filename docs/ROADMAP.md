@@ -55,7 +55,7 @@ M4 includes local module loading (`#using "./file.qrx"`), namespace/alias module
 | M8d2 | Language/stdlib prerequisites for compiler code | Enums/match (or equivalent tagged unions), collections/maps, and richer string/byte APIs needed by compiler data structures | `[~]` bootstrap (payload enum + map/string APIs added) |
 | M8d3 | Self-hosted frontend prototype | Lexer + parser written in Qorx can parse a compiler subset and emit diagnostics/AST dumps | `[x]` |
 | M8d4 | Self-hosted codegen/driver bootstrap | Qorx-written compiler subset can emit LLVM IR and drive clang for simple programs | `[ ]` |
-| M8d5 | Full self-host | Qorx-written compiler can build the current compiler and pass the test suite | `[~]` A-E done; F1-F5 planned |
+| M8d5 | Full self-host | Qorx-written compiler can build the current compiler and pass the test suite | `[x]` bootstrap (A-F5 done) |
 
 M6 bootstrap ships `std/net.qrx`, `std/alloc.qrx`, `std/core/simd.qrx`, and `std/process.qrx` with examples. APIs may become method-based/lower-level later.
 
@@ -93,7 +93,7 @@ M8d (self-hosting) is split into stages:
   - [x] **M8d5-F2**: full error model and diagnostics parity (`?T`/`!T`, `else`/`else err`, `fail`/propagation, defer-on-failure, E120-E123 with help notes); passes M4 error-model/diagnostic tests
   - [x] **M8d5-F3**: modules/FFI/runtime/target parity (`#using`/`#from`, std/package resolution, extern ABI/variadic, freestanding, atomics, SIMD, thread/process/net, Windows target); passes M4 module + M5-M7 tests
   - [x] **M8d5-F4**: generics and CLI/tooling parity (monomorphized generic functions/structs, explicit/inferred type args, nested generics, E130-E133; driver/package commands used by tests); passes M8 generics/package/target and selfhost driver tests
-  - [ ] **M8d5-F5**: full self-host test-suite stabilization (entire `tests/run.sh` passes with the selfhost compiler where applicable, fixed-point self-build remains stable, regressions fixed, docs/changelog updated)
+  - [x] **M8d5-F5**: full self-host test-suite stabilization (entire `tests/run.sh` passes with the selfhost compiler where applicable, fixed-point self-build remains stable, regressions fixed, docs/changelog updated)
 - M8d5 notes:
   - M8d5-A is bootstrap frontend parity: selfhost parser accepts all current repo `.qrx` syntax (generics, for/else-if/match/loop, defer/fail/break/continue, `%`/compound-assign, `!T`/slice/generic types, variadic extern, use/import/module/const/static/global) and emits structured parse events with line diagnostics.
   - M8d5-B started: selfhost compiler now has a pre-codegen semantic pass (symbol collection for fn/extern/struct/enum/alias, duplicate fn/struct/enum detection, direct-call arity checks for known user/extern functions, unknown direct-call detection with builtin/extern allowlist, basic void-return-value check, per-function param/local scope tracking for let and typed local declarations).
@@ -104,6 +104,7 @@ M8d (self-hosting) is split into stages:
   - M8d5-F2: selfhost error-model parity: `?T`/`!T` are preserved as distinct parsed types; built-in `Error { code, message }` layout/fields; hidden-sret fallible result ABI for `!T`/`!void`; `else`/`else err` handlers on declarations and call statements; explicit `fail` payloads, integer shorthand, and `fail err` propagation; defers on failure; and `E120`-`E123` diagnostics with help notes on stderr and nonzero exits.
   - M8d5-F3: selfhost module/FFI/runtime/target parity: builtin module resolution for `io`/`core/*`, `io.stderr`/`io.stdout` ` <- ` write lowering, atomics (`atomic_load/store/add/sub/cas`), function pointers as values, `#[packed]` struct layout + attribute skipping, `volatile` local decl parsing, `cpu.halt()`/`asm()` builtin handling, and target-triple IR emission for freestanding/targeted builds.
   - M8d5-F4: selfhost generics parity: pre-codegen monomorphization for generic structs/functions, explicit type args, basic inference for calls/literals/ident types, nested generic args, and E130/E131/E133 diagnostics.
+  - M8d5-F5: stabilization/fixed-point: full `tests/run.sh` passes, and self-build fixed point is verified (gen1 -> gen2 -> gen3, with gen3 compiling a smoke program).
   - M8d5-F is split into F1-F5: core language/codegen parity, error/diagnostics parity, modules/FFI/runtime/target parity, generics/CLI parity, and full self-host test-suite stabilization/fixed-point.
   - This is a large milestone; B-E are bootstrap/capability work, F1-F5 are the full self-host parity and stabilization loop.
 
