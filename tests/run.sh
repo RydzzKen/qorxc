@@ -1815,6 +1815,163 @@ env QORX_SELFHOST_INPUT="$tmpdir/hs_f3_kernel.qrx" QORX_SELFHOST_OUT="$tmpdir/hs
 grep -q 'target triple = "i386-unknown-none"' "$tmpdir/hs_f3_kernel.ll" || fail "selfhost F3 freestanding target triple"
 pass "selfhost module/ffi/runtime/target parity"
 
+echo "== selfhost generics and driver parity (M8d5-F4) =="
+
+cat > "$tmpdir/hs_f4_generics.qrx" << 'Q'
+struct Box<T> {
+    T value
+}
+
+struct Pair<A, B> {
+    A first
+    B second
+}
+
+fn identity<T>(T x) -> T {
+    return x
+}
+
+fn choose<T>(bool ok, T a, T b) -> T {
+    if (ok) {
+        return a
+    }
+    return b
+}
+
+fn unwrap<T>(Box<T> b) -> T {
+    return b.value
+}
+
+fn maybe<T>(bool ok, T v) -> !T {
+    if (!ok) {
+        fail Error { code: 4, message: "nope" }
+    }
+    return v
+}
+
+fn main() -> i32 {
+    i32 a = identity(7)
+    println a
+    i64 b = identity<i64>(9)
+    println b
+    i64 c = choose(true, b, 3)
+    println c
+    Box<i32> box = Box<i32> { value: 55 }
+    println unwrap(box)
+    Pair<i32, i64> pair = Pair<i32, i64> { first: 3, second: 9000000000 }
+    println pair.first
+    println pair.second
+    i32 x = maybe(true, 77) else err {
+        println err.code
+        return 1
+    }
+    println x
+    i32 y = maybe(false, 1) else err {
+        println err.code
+        println err.message
+        return 0
+    }
+    return 2
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f4_generics.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f4_generics_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5f4_gen.log 2>&1
+hs_f4_gen_out="$($tmpdir/hs_f4_generics_out 2>&1)"
+assert_eq "selfhost F4 generics/functions/structs" "$(printf '7\n9\n9\n55\n3\n9000000000\n77\n4\nnope')" "$hs_f4_gen_out"
+
+cat > "$tmpdir/hs_f4_nested.qrx" << 'Q'
+struct Box<T> {
+    T value
+}
+
+struct Wrap<T> {
+    Box<T> inner
+}
+
+fn unwrap<T>(Box<T> b) -> T {
+    return b.value
+}
+
+fn unwrap_wrap<T>(Wrap<T> w) -> T {
+    return w.inner.value
+}
+
+fn negative<T>(T x) -> T {
+    return x
+}
+
+fn main() -> i32 {
+    println unwrap(Box<i32> { value: 77 })
+    Wrap<i64> w = Wrap<i64> { inner: Box<i64> { value: 9000000000 } }
+    println unwrap_wrap(w)
+    println negative(-5)
+    return 0
+}
+Q
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f4_nested.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f4_nested_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5f4_nested.log 2>&1
+hs_f4_nested_out="$($tmpdir/hs_f4_nested_out 2>&1)"
+assert_eq "selfhost F4 nested generics" "$(printf '77\n9000000000\n-5')" "$hs_f4_nested_out"
+
+cat > "$tmpdir/hs_f4_e130.qrx" << 'Q'
+fn make<T>() -> T {
+    T x
+    return x
+}
+
+fn main() -> i32 {
+    make()
+    return 0
+}
+Q
+set +e
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f4_e130.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f4_e130_out" "$tmpdir/qorxselfc" >"$tmpdir/hs_f4_e130.out" 2>"$tmpdir/hs_f4_e130.err"
+hs_f4_e130_code=$?
+set -e
+[ "$hs_f4_e130_code" -ne 0 ] || fail "selfhost F4 uninferred generic should fail"
+grep -q "E130" "$tmpdir/hs_f4_e130.err" || fail "selfhost F4 reports E130"
+grep -q "cannot infer generic type parameter" "$tmpdir/hs_f4_e130.err" || fail "selfhost F4 E130 message"
+
+cat > "$tmpdir/hs_f4_e131.qrx" << 'Q'
+fn identity<T>(T x) -> T {
+    return x
+}
+
+fn main() -> i32 {
+    i32 x = identity<i32, i64>(1)
+    return 0
+}
+Q
+set +e
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f4_e131.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f4_e131_out" "$tmpdir/qorxselfc" >"$tmpdir/hs_f4_e131.out" 2>"$tmpdir/hs_f4_e131.err"
+hs_f4_e131_code=$?
+set -e
+[ "$hs_f4_e131_code" -ne 0 ] || fail "selfhost F4 wrong generic arity should fail"
+grep -q "E131" "$tmpdir/hs_f4_e131.err" || fail "selfhost F4 reports E131"
+grep -q "expects 1 type argument" "$tmpdir/hs_f4_e131.err" || fail "selfhost F4 E131 message"
+
+cat > "$tmpdir/hs_f4_e133.qrx" << 'Q'
+struct Node<T> {
+    T value
+    *Node<T> next
+}
+
+fn main() -> i32 {
+    Node<i32> n
+    return 0
+}
+Q
+set +e
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f4_e133.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f4_e133_out" "$tmpdir/qorxselfc" >"$tmpdir/hs_f4_e133.out" 2>"$tmpdir/hs_f4_e133.err"
+hs_f4_e133_code=$?
+set -e
+[ "$hs_f4_e133_code" -ne 0 ] || fail "selfhost F4 recursive generic should fail"
+grep -q "E133" "$tmpdir/hs_f4_e133.err" || fail "selfhost F4 reports E133"
+grep -q "recursive generic struct" "$tmpdir/hs_f4_e133.err" || fail "selfhost F4 E133 message"
+
+# Driver parity: selfhost compiler can emit IR for a generic program with explicit target
+env QORX_SELFHOST_INPUT="$tmpdir/hs_f4_generics.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f4_generics_win" "$tmpdir/qorxselfc" --emit-llvm --target windows >/tmp/qorxselfc_m8d5f4_target.log 2>&1
+grep -q 'target triple = "x86_64-pc-windows-gnu"' "$tmpdir/hs_f4_generics_win.ll" || fail "selfhost F4 target triple"
+pass "selfhost generics and driver parity"
+
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
   cargo test --quiet -- --nocapture >/dev/null

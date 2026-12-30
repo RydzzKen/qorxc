@@ -458,6 +458,105 @@ fn ty_strip_prefix(*u8 ty) -> *u8 {
     if (ty_first(ty) == 63 || ty_first(ty) == 33) { return ty_strip_prefix(str_sub(ty, 1)) }
     return ty
 }
+fn ty_has_generic(*u8 ty) -> bool {
+    if (ty == 0 as *u8) { return false }
+    i64 n = st.str_length(ty)
+    i64 i = 0
+    while (i < n) { *u8 p = (ty as i64 + i) as *u8; if (*p == 60) { return true }; i = i + 1 }
+    return false
+}
+fn ty_base_name(*u8 ty) -> *u8 {
+    if (ty == 0 as *u8) { return ty }
+    i64 n = st.str_length(ty)
+    i64 i = 0
+    while (i < n) { *u8 p = (ty as i64 + i) as *u8; if (*p == 60) { return str_copy_n(ty, i) }; i = i + 1 }
+    return str_dup2(ty)
+}
+fn ty_generic_args(*u8 ty) -> *u8 {
+    // returns inner args text without outer <>, e.g. "i32,i64"
+    if (ty == 0 as *u8) { return str_dup2("") }
+    i64 n = st.str_length(ty)
+    i64 i = 0
+    while (i < n) { *u8 p = (ty as i64 + i) as *u8; if (*p == 60) { break }; i = i + 1 }
+    if (i >= n) { return str_dup2("") }
+    i64 start = i + 1
+    i64 depth = 1
+    i64 j = start
+    while (j < n && depth > 0) {
+        *u8 p = (ty as i64 + j) as *u8
+        if (*p == 60) { depth = depth + 1 }
+        else if (*p == 62) { depth = depth - 1; if (depth == 0) { return str_copy_n((ty as i64 + start) as *u8, j - start) } }
+        j = j + 1
+    }
+    return str_copy_n((ty as i64 + start) as *u8, n - start)
+}
+fn mangle_ident(*u8 s) -> *u8 {
+    if (s == 0 as *u8) { return str_dup2("") }
+    i64 n = st.str_length(s)
+    *u8 out = alloc(n * 2 + 8)
+    i64 j = 0
+    i64 i = 0
+    while (i < n) {
+        *u8 p = (s as i64 + i) as *u8
+        u8 c = *p
+        if (is_alnum(c)) {
+            *u8 d = (out as i64 + j) as *u8; *d = c; j = j + 1
+        } else {
+            *u8 d = (out as i64 + j) as *u8; *d = 95; j = j + 1
+        }
+        i = i + 1
+    }
+    *u8 e = (out as i64 + j) as *u8; *e = 0
+    return out
+}
+fn mangle_generic_name(*u8 base, *u8 args) -> *u8 {
+    *u8 s = str_cat2(base, "__")
+    s = str_cat2(s, mangle_ident(args))
+    return s
+}
+fn gen_arg_count(*u8 args) -> i64 {
+    if (args == 0 as *u8) { return 0 }
+    i64 n = st.str_length(args)
+    if (n == 0) { return 0 }
+    i64 count = 1
+    i64 depth = 0
+    i64 i = 0
+    while (i < n) {
+        *u8 p = (args as i64 + i) as *u8
+        u8 c = *p
+        if (c == 60) { depth = depth + 1 }
+        else if (c == 62) { if (depth > 0) { depth = depth - 1 } }
+        else if (c == 44 && depth == 0) { count = count + 1 }
+        i = i + 1
+    }
+    return count
+}
+fn gen_arg_nth(*u8 args, i64 idx) -> *u8 {
+    if (args == 0 as *u8) { return str_dup2("") }
+    i64 n = st.str_length(args)
+    i64 count = 0
+    i64 depth = 0
+    i64 start = 0
+    i64 i = 0
+    while (i <= n) {
+        bool at_end = i == n
+        u8 c = 0
+        if (!at_end) { *u8 p = (args as i64 + i) as *u8; c = *p }
+        bool split = at_end
+        if (!at_end) {
+            if (c == 60) { depth = depth + 1 }
+            else if (c == 62) { if (depth > 0) { depth = depth - 1 } }
+            else if (c == 44 && depth == 0) { split = true }
+        }
+        if (split) {
+            if (count == idx) { return str_copy_n((args as i64 + start) as *u8, i - start) }
+            count = count + 1
+            start = i + 1
+        }
+        i = i + 1
+    }
+    return str_dup2("")
+}
 
 fn tok_int_value(*P p) -> i64 {
     i64 v = 0
@@ -500,11 +599,33 @@ fn parse_type_str(*P p) -> *u8 {
             next_tok(p)
             if (is_k(p, K.KIdent)) { *u8 part = emit_copy_name(p); next_tok(p); name = str_cat3(name, ".", part) } else { break }
         }
-        if (is_k(p, K.KLt)) { skip_angle_tokens(p) }
+        if (is_k(p, K.KLt)) {
+            *u8 args = parse_type_args_str(p)
+            return str_cat2(name, args)
+        }
         return name
     }
     if (!is_k(p, K.KEof) && !is_k(p, K.KNl) && !is_k(p, K.KComma) && !is_k(p, K.KRParen)) { next_tok(p) }
     return str_dup2("i64")
+}
+fn parse_type_args_str(*P p) -> *u8 {
+    // assumes current token is '<'
+    *u8 b = alloc(256)
+    i64 len = 0
+    if (!is_k(p, K.KLt)) { return str_dup2("") }
+    buf_add(b, &len, "<")
+    next_tok(p)
+    bool first = true
+    while (!is_k(p, K.KGt) && !is_k(p, K.KEof)) {
+        if (!first) { buf_add(b, &len, ",") }
+        *u8 arg = parse_type_str(p)
+        buf_add(b, &len, arg)
+        first = false
+        eat(p, K.KComma)
+        skip_nl(p)
+    }
+    if (is_k(p, K.KGt)) { buf_add(b, &len, ">"); next_tok(p) }
+    return b
 }
 fn skip_parens_tokens(*P p) {
     if (!is_k(p, K.KLParen)) { return }
@@ -4611,6 +4732,728 @@ fn m8_load_file(*M8Loader ld, *u8 path) -> bool {
     return true
 }
 
+
+fn gen_has_base(*u8 ty, *u8 base) -> bool {
+    if (!ty_has_generic(ty)) { return false }
+    return st.str_equal(ty_base_name(ty), base)
+}
+fn gen_subst_type(*u8 ty, *u8 param, *u8 arg) -> *u8 {
+    if (ty == 0 as *u8) { return ty }
+    *u8 t = ty
+    if (st.str_equal(t, param)) { return str_dup2(arg) }
+    // pointer/prefix
+    if (ty_first(t) == 42) { return str_cat2("*", gen_subst_type(str_sub(t,1), param, arg)) }
+    if (ty_first(t) == 63) { return str_cat2("?", gen_subst_type(str_sub(t,1), param, arg)) }
+    if (ty_first(t) == 33) { return str_cat2("!", gen_subst_type(str_sub(t,1), param, arg)) }
+    if (ty_is_slice(t)) { return str_cat2("[]", gen_subst_type(ty_elem(t), param, arg)) }
+    if (ty_is_array(t)) {
+        *i64 outn = alloc(8) as *i64
+        *u8 inner = ty_array_len(t, outn)
+        *u8 b = alloc(128)
+        i64 len = 0
+        buf_add(b, &len, "["); buf_add_int(b, &len, *outn); buf_add(b, &len, "]")
+        buf_add(b, &len, gen_subst_type(inner, param, arg))
+        return b
+    }
+    if (ty_has_generic(t)) {
+        *u8 base = ty_base_name(t)
+        *u8 args = ty_generic_args(t)
+        *u8 out = str_cat2(base, "<")
+        i64 ac = gen_arg_count(args)
+        i64 i = 0
+        while (i < ac) {
+            if (i > 0) { out = str_cat2(out, ",") }
+            out = str_cat2(out, gen_subst_type(gen_arg_nth(args, i), param, arg))
+            i = i + 1
+        }
+        out = str_cat2(out, ">")
+        return out
+    }
+    return str_dup2(t)
+}
+
+fn gen_subst_all(*u8 ty, *i64 params, *i64 argsv, i64 n) -> *u8 {
+    *u8 cur = str_dup2(ty)
+    i64 i = 0
+    while (i < n) {
+        cur = gen_subst_type(cur, params[i] as *u8, argsv[i] as *u8)
+        i = i + 1
+    }
+    return cur
+}
+
+fn gen_find_char(*u8 s, u8 ch) -> i64 {
+    i64 n = st.str_length(s)
+    i64 i = 0
+    while (i < n) { *u8 p = (s as i64 + i) as *u8; if (*p == ch) { return i }; i = i + 1 }
+    return 0 - 1
+}
+fn gen_contains(*u8 s, *u8 needle) -> bool {
+    i64 ns = st.str_length(s)
+    i64 nn = st.str_length(needle)
+    if (nn == 0) { return true }
+    i64 i = 0
+    while (i + nn <= ns) {
+        bool ok = true
+        i64 j = 0
+        while (j < nn) {
+            *u8 a = (s as i64 + i + j) as *u8
+            *u8 b = (needle as i64 + j) as *u8
+            if (*a != *b) { ok = false; j = nn } else { j = j + 1 }
+        }
+        if (ok) { return true }
+        i = i + 1
+    }
+    return false
+}
+fn gen_replace_ident(*u8 src, *u8 name, *u8 repl) -> *u8 {
+    i64 n = st.str_length(src)
+    i64 nn = st.str_length(name)
+    i64 nr = st.str_length(repl)
+    *u8 out = alloc(n * 4 + nr * 16 + 64)
+    i64 oi = 0
+    i64 i = 0
+    while (i < n) {
+        *u8 p = (src as i64 + i) as *u8
+        u8 c = *p
+        if (is_alpha(c)) {
+            i64 j = i
+            while (j < n) { *u8 q = (src as i64 + j) as *u8; if (is_alnum(*q)) { j = j + 1 } else { break } }
+            i64 toklen = j - i
+            bool same = toklen == nn
+            if (same) { if (!st.equals_n((src as i64 + i) as *u8, name, nn)) { same = false } }
+            if (same) {
+                i64 k = 0
+                while (k < nr) { *u8 sp = (repl as i64 + k) as *u8; *u8 dp = (out as i64 + oi) as *u8; *dp = *sp; oi = oi + 1; k = k + 1 }
+            } else {
+                i64 k = 0
+                while (k < toklen) { *u8 sp = (src as i64 + i + k) as *u8; *u8 dp = (out as i64 + oi) as *u8; *dp = *sp; oi = oi + 1; k = k + 1 }
+            }
+            i = j
+        } else {
+            *u8 dp = (out as i64 + oi) as *u8
+            *dp = c
+            oi = oi + 1
+            i = i + 1
+        }
+    }
+    *u8 e = (out as i64 + oi) as *u8
+    *e = 0
+    return out
+}
+fn gen_replace_ident_n(*u8 src, *i64 params, *i64 argsv, i64 n) -> *u8 {
+    *u8 cur = str_dup2(src)
+    i64 i = 0
+    while (i < n) {
+        cur = gen_replace_ident(cur, params[i] as *u8, argsv[i] as *u8)
+        i = i + 1
+    }
+    return cur
+}
+fn gen_trim(*u8 s) -> *u8 {
+    if (s == 0 as *u8) { return str_dup2("") }
+    i64 n = st.str_length(s)
+    i64 a = 0
+    while (a < n) { *u8 p = (s as i64 + a) as *u8; if (*p == 32 || *p == 9 || *p == 10 || *p == 13) { a = a + 1 } else { break } }
+    i64 b = n
+    while (b > a) { *u8 p = (s as i64 + b - 1) as *u8; if (*p == 32 || *p == 9 || *p == 10 || *p == 13) { b = b - 1 } else { break } }
+    return str_copy_n((s as i64 + a) as *u8, b - a)
+}
+fn gen_first_token(*u8 s) -> *u8 {
+    *u8 t = gen_trim(s)
+    i64 n = st.str_length(t)
+    i64 i = 0
+    while (i < n) { *u8 p = (t as i64 + i) as *u8; if (is_alnum(*p) || *p == 95 || *p == 60 || *p == 62 || *p == 44 || *p == 91 || *p == 93 || *p == 42) { i = i + 1 } else { break } }
+    return str_copy_n(t, i)
+}
+fn gen_infer_from_arg(*u8 arg, *u8 param_ty) -> *u8 {
+    *u8 a = gen_trim(arg)
+    *u8 pty = gen_trim(param_ty)
+    if (st.str_length(a) == 0) { return str_dup2("") }
+    if (!ty_has_generic(pty)) {
+        // direct T
+        if (st.str_equal(pty, "T") || st.str_equal(pty, "A") || st.str_equal(pty, "B")) {
+            // literal int
+            *u8 c0 = a as *u8
+            if (*c0 >= 48 && *c0 <= 57) { return str_dup2("i32") }
+            if ((*c0 == 45) && st.str_length(a) > 1) { *u8 c1 = (a as i64 + 1) as *u8; if (*c1 >= 48 && *c1 <= 57) { return str_dup2("i32") } }
+            if (st.str_equal(a, "true") || st.str_equal(a, "false")) { return str_dup2("bool") }
+            // generic-typed var literal? look for Name<...>{...}
+            i64 lt = gen_find_char(a, 60)
+            if (lt > 0) { *u8 base = str_copy_n(a, lt); if (st.str_length(base) > 0) { return str_dup2("") } }
+            return str_dup2("")
+        }
+        return str_dup2("")
+    }
+    // param like Box<T> and arg like Box<i32> { ... } or identifier
+    *u8 pbase = ty_base_name(pty)
+    *u8 pinner = ty_generic_args(pty)
+    *u8 abase = ""
+    *u8 ainner = ""
+    if (ty_has_generic(gen_first_token(a))) {
+        *u8 at = gen_first_token(a)
+        abase = ty_base_name(at)
+        ainner = ty_generic_args(at)
+    } else {
+        return str_dup2("")
+    }
+    if (!st.str_equal(pbase, abase)) { return str_dup2("") }
+    return str_dup2(ainner)
+}
+
+
+
+
+fn gen_replace_str(*u8 src, *u8 needle, *u8 repl) -> *u8 {
+    i64 n = st.str_length(src)
+    i64 nn = st.str_length(needle)
+    i64 nr = st.str_length(repl)
+    if (nn == 0) { return str_dup2(src) }
+    *u8 out = alloc(n * 2 + nr * 16 + 64)
+    i64 oi = 0
+    i64 i = 0
+    while (i < n) {
+        if (i + nn <= n) {
+            if (st.equals_n((src as i64 + i) as *u8, needle, nn)) {
+                i64 k = 0
+                while (k < nr) { *u8 sp=(repl as i64+k) as *u8; *u8 dp=(out as i64+oi) as *u8; *dp=*sp; oi=oi+1; k=k+1 }
+                i = i + nn
+                continue
+            }
+        }
+        *u8 sp=(src as i64+i) as *u8; *u8 dp=(out as i64+oi) as *u8; *dp=*sp; oi=oi+1; i=i+1
+    }
+    *u8 e=(out as i64+oi) as *u8; *e=0
+    return out
+}
+
+
+fn gen_arg_count_call(*u8 src, i64 lparen_pos, i64 src_n) -> i64 {
+    i64 i = lparen_pos + 1
+    i32 depth = 0
+    i64 count = 0
+    bool saw = false
+    while (i < src_n) {
+        *u8 p = (src as i64 + i) as *u8
+        u8 c = *p
+        if (!saw && c != 32 && c != 9 && c != 10 && c != 13 && c != 41) { saw = true; count = 1 }
+        if (c == 40 || c == 91 || c == 123) { depth = depth + 1; i = i + 1; continue }
+        if (c == 41) { if (depth == 0) { if (!saw) { return 0 }; return count }; depth = depth - 1; i = i + 1; continue }
+        if (c == 93 || c == 125) { if (depth > 0) { depth = depth - 1 }; i = i + 1; continue }
+        if (c == 44 && depth == 0) { count = count + 1; i = i + 1; continue }
+        i = i + 1
+    }
+    if (!saw) { return 0 }
+    return count
+}
+fn gen_arg_text(*u8 src, i64 lparen_pos, i64 src_n, i64 idx) -> *u8 {
+    i64 i = lparen_pos + 1
+    i32 depth = 0
+    i64 argi = 0
+    i64 start = i
+    while (i < src_n) {
+        *u8 p = (src as i64 + i) as *u8
+        u8 c = *p
+        if (c == 40 || c == 91 || c == 123) { depth = depth + 1; i = i + 1; continue }
+        if (c == 41) { if (depth == 0) { if (argi == idx) { return gen_trim(str_copy_n((src as i64 + start) as *u8, i-start)) }; return str_dup2("") }; depth = depth - 1; i = i + 1; continue }
+        if (c == 93 || c == 125) { if (depth > 0) { depth = depth - 1 }; i = i + 1; continue }
+        if (c == 44 && depth == 0) { if (argi == idx) { return gen_trim(str_copy_n((src as i64 + start) as *u8, i-start)) }; argi = argi + 1; start = i + 1; i = i + 1; continue }
+        i = i + 1
+    }
+    return str_dup2("")
+}
+
+fn gen_type_of_ident(*u8 src, i64 src_n, *u8 name) -> *u8 {
+    // Prefer declaration inside main body first (simple heuristic for M8 inference)
+    *u8 best = str_dup2("")
+    P p = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
+    next_tok(&p); skip_nl(&p)
+    bool in_main = false
+    i32 brace_depth = 0
+    while (!is_k(&p, K.KEof)) {
+        if (is_ident(&p, "fn")) {
+            P savef = save_p(&p)
+            next_tok(&p)
+            *u8 fnm = ""
+            if (is_k(&p, K.KIdent)) { fnm = emit_copy_name(&p); next_tok(&p) }
+            if (st.str_equal(fnm, "main")) { in_main = true; brace_depth = 0 }
+            else { in_main = false; brace_depth = 0 }
+            restore_p(&p, savef)
+        }
+        if (is_k(&p, K.KLBrace)) { if (in_main) { brace_depth = brace_depth + 1 } }
+        if (is_k(&p, K.KRBrace)) { if (in_main) { brace_depth = brace_depth - 1; if (brace_depth <= 0) { in_main = false } } }
+
+        if (emit_looks_like_decl(&p, src, src_n) || is_ident(&p, "let") || is_ident(&p, "volatile")) {
+            P save = save_p(&p)
+            bool is_let = is_ident(&p, "let")
+            bool is_vol = is_ident(&p, "volatile")
+            if (is_let) { next_tok(&p); if (is_ident(&p, "mut")) { next_tok(&p) } }
+            if (is_vol) { next_tok(&p) }
+            if (is_let) {
+                *u8 nm = ""; if (is_k(&p, K.KIdent)) { nm = emit_copy_name(&p); next_tok(&p) }
+                *u8 ty = "i64"
+                if (is_k(&p, K.KColon)) { next_tok(&p); ty = parse_type_str(&p) }
+                if (st.str_equal(nm, name)) {
+                    if (in_main) { return ty }
+                    if (st.str_length(best) == 0) { best = ty }
+                }
+                restore_p(&p, save); next_tok(&p); continue
+            }
+            *u8 ty = parse_type_str(&p)
+            *u8 nm = ""; if (is_k(&p, K.KIdent)) { nm = emit_copy_name(&p); next_tok(&p) }
+            if (st.str_equal(nm, name)) {
+                if (in_main) { return ty }
+                // prefer concrete type over template-param-looking type
+                bool concrete = true
+                if (st.str_length(ty) == 1) { *u8 c0=ty as *u8; if (*c0 >= 65 && *c0 <= 90) { concrete = false } }
+                if (concrete) { if (st.str_length(best) == 0) { best = ty } }
+                else { if (st.str_length(best) == 0) { best = ty } }
+            }
+            restore_p(&p, save)
+        }
+        next_tok(&p)
+    }
+    return best
+}
+fn gen_mangled_inst(*u8 base, *u8 args) -> *u8 { return mangle_generic_name(base, args) }
+
+fn gen_is_tmpl_name(*i64 names, i64 count, *u8 name) -> bool {
+    i64 i = 0
+    while (i < count) { if (st.str_equal(names[i] as *u8, name)) { return true }; i = i + 1 }
+    return false
+}
+fn gen_tmpl_params(*i64 names, *i64 params, i64 count, *u8 name) -> *u8 {
+    i64 i = 0
+    while (i < count) { if (st.str_equal(names[i] as *u8, name)) { return params[i] as *u8 }; i = i + 1 }
+    return str_dup2("")
+}
+fn gen_tmpl_body(*i64 names, *i64 bodies, i64 count, *u8 name) -> *u8 {
+    i64 i = 0
+    while (i < count) { if (st.str_equal(names[i] as *u8, name)) { return bodies[i] as *u8 }; i = i + 1 }
+    return str_dup2("")
+}
+
+fn gen_inst_add(*i64 names, *i64 argsv, *i64 count, *u8 name, *u8 args) {
+    i64 i = 0
+    while (i < *count) { if (st.str_equal(names[i] as *u8, name) && st.str_equal(argsv[i] as *u8, args)) { return }; i = i + 1 }
+    if (*count < 256) { names[*count]=name as i64; argsv[*count]=args as i64; *count = *count + 1 }
+}
+
+fn gen_is_concrete_args(*u8 args, *u8 params) -> bool {
+    // skip if args are exactly template params
+    if (st.str_equal(args, params)) { return false }
+    // skip if any arg looks like a single uppercase letter template param
+    i64 n = st.str_length(args)
+    if (n == 1) { *u8 c = args as *u8; if (*c >= 65 && *c <= 90) { return false } }
+    // skip if contains template param names as whole tokens? simple: reject if contains 'T' alone etc not enough.
+    return true
+}
+
+fn gen_infer_call_args(*u8 src, i64 src_n, *u8 fn_base, *i64 fn_names, *i64 fn_params, *i64 fn_bodies, i64 fnc, i64 call_lparen) -> *u8 {
+    i64 fi = 0
+    while (fi < fnc) {
+        if (st.str_equal(fn_names[fi] as *u8, fn_base)) {
+            *u8 tparams = fn_params[fi] as *u8
+            i64 pc = gen_arg_count(tparams)
+            if (pc <= 0) { return str_dup2("") }
+            *u8 body = fn_bodies[fi] as *u8
+            P p = P { src: body, n: st.str_length(body), i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: body, len: 0, tline: 1, tcol: 1, err: false }
+            next_tok(&p)
+            if (is_ident(&p, "fn")) { next_tok(&p) }
+            if (is_k(&p, K.KIdent)) { next_tok(&p) }
+            if (is_k(&p, K.KLt)) { skip_angle_tokens(&p) }
+            *i64 param_types = alloc(8*16) as *i64
+            i64 pcount = 0
+            if (is_k(&p, K.KLParen)) {
+                next_tok(&p)
+                while (!is_k(&p, K.KRParen) && !is_k(&p, K.KEof)) {
+                    if (is_k(&p, K.KDot)) { break }
+                    *u8 pty = parse_type_str(&p)
+                    if (is_k(&p, K.KIdent)) { next_tok(&p) }
+                    if (pcount < 16) { param_types[pcount]=pty as i64; pcount = pcount + 1 }
+                    skip_nl(&p); eat(&p, K.KComma); skip_nl(&p)
+                }
+            }
+            *i64 resolved = alloc(8*8) as *i64
+            i64 ri = 0
+            while (ri < pc) { resolved[ri] = str_dup2("") as i64; ri = ri + 1 }
+            i64 ac = gen_arg_count_call(src, call_lparen, src_n)
+            i64 ai = 0
+            while (ai < ac && ai < pcount) {
+                *u8 argtxt = gen_arg_text(src, call_lparen, src_n, ai)
+                *u8 pty = param_types[ai] as *u8
+                i64 tpi = 0
+                while (tpi < pc) {
+                    *u8 tp = gen_trim(gen_arg_nth(tparams, tpi))
+                    if (st.str_equal(pty, tp)) {
+                        *u8 cur = resolved[tpi] as *u8
+                        if (st.str_length(cur) == 0) {
+                            *u8 inf = ""
+                            *u8 c0 = argtxt as *u8
+                            if (*c0 == 45) { *u8 c1=(argtxt as i64+1) as *u8; if (*c1 >= 48 && *c1 <= 57) { inf = "i32" } }
+                            else if (*c0 >= 48 && *c0 <= 57) { inf = "i32" }
+                            else if (st.str_equal(argtxt, "true") || st.str_equal(argtxt, "false")) { inf = "bool" }
+                            else if (is_alpha(*c0)) {
+                                *u8 first = gen_first_token(argtxt)
+                                if (!ty_has_generic(first)) {
+                                    *u8 vt = gen_type_of_ident(src, src_n, first)
+                                    if (st.str_length(vt) > 0) { inf = vt }
+                                }
+                            }
+                            if (st.str_length(inf) > 0) { resolved[tpi] = str_dup2(inf) as i64 }
+                        }
+                    }
+                    if (ty_has_generic(pty)) {
+                        *u8 pbase = ty_base_name(pty)
+                        *u8 pinner = gen_trim(ty_generic_args(pty))
+                        *u8 abase = ""
+                        *u8 ainner = ""
+                        *u8 first = gen_first_token(argtxt)
+                        if (ty_has_generic(first)) { abase = ty_base_name(first); ainner = ty_generic_args(first) }
+                        else if (is_alpha(* (argtxt as *u8))) {
+                            *u8 vt = gen_type_of_ident(src, src_n, first)
+                            if (ty_has_generic(vt)) { abase = ty_base_name(vt); ainner = ty_generic_args(vt) }
+                        }
+                        if (st.str_equal(pbase, abase)) {
+                            i64 tpi2 = 0
+                            while (tpi2 < pc) {
+                                *u8 tp2 = gen_trim(gen_arg_nth(tparams, tpi2))
+                                if (st.str_equal(pinner, tp2)) {
+                                    if (st.str_length(resolved[tpi2] as *u8) == 0 && st.str_length(ainner) > 0) { resolved[tpi2] = str_dup2(ainner) as i64 }
+                                }
+                                tpi2 = tpi2 + 1
+                            }
+                        }
+                    }
+                    tpi = tpi + 1
+                }
+                ai = ai + 1
+            }
+            *u8 out = str_dup2("")
+            i64 k = 0
+            while (k < pc) { if (k > 0) { out = str_cat2(out, ",") }; *u8 r = resolved[k] as *u8; if (st.str_length(r) == 0) { return str_dup2("") }; out = str_cat2(out, r); k = k + 1 }
+            return out
+        }
+        fi = fi + 1
+    }
+    return str_dup2("")
+}
+
+fn gen_mono(*u8 src, i64 src_n, *i32 gerr) -> *u8 {
+    // collect templates
+    *i64 st_names = alloc(8*64) as *i64
+    *i64 st_params = alloc(8*64) as *i64
+    *i64 st_bodies = alloc(8*64) as *i64
+    i64 stc = 0
+    *i64 fn_names = alloc(8*64) as *i64
+    *i64 fn_params = alloc(8*64) as *i64
+    *i64 fn_bodies = alloc(8*64) as *i64
+    i64 fnc = 0
+
+    P p = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
+    next_tok(&p); skip_nl(&p)
+    while (!is_k(&p, K.KEof)) {
+        if (is_ident(&p, "struct") || is_ident(&p, "fn")) {
+            bool is_struct = is_ident(&p, "struct")
+            i64 start = (p.text as i64) - (src as i64)
+            next_tok(&p)
+            *u8 nm = ""
+            if (is_k(&p, K.KIdent)) { nm = emit_copy_name(&p); next_tok(&p) }
+            if (is_k(&p, K.KLt)) {
+                *u8 params_raw = parse_type_args_str(&p)
+                *u8 params = params_raw
+                if (st.str_length(params_raw) > 2) { params = str_copy_n((params_raw as i64 + 1) as *u8, st.str_length(params_raw) - 2) }
+                while (!is_k(&p, K.KEof) && !is_k(&p, K.KLBrace)) { next_tok(&p) }
+                if (is_k(&p, K.KLBrace)) {
+                    skip_block_tokens(&p)
+                    i64 end = (p.text as i64) - (src as i64) + p.len
+                    *u8 body = str_copy_n((src as i64 + start) as *u8, end-start)
+                    if (is_struct) { if (stc < 64) { st_names[stc]=nm as i64; st_params[stc]=params as i64; st_bodies[stc]=body as i64; stc=stc+1 } }
+                    else { if (fnc < 64) { fn_names[fnc]=nm as i64; fn_params[fnc]=params as i64; fn_bodies[fnc]=body as i64; fnc=fnc+1 } }
+                    if (is_k(&p, K.KRBrace)) { next_tok(&p) }
+                }
+            } else {
+                while (!is_k(&p, K.KEof) && !is_k(&p, K.KLBrace) && !is_k(&p, K.KSemi)) { next_tok(&p) }
+                if (is_k(&p, K.KLBrace)) { skip_block_tokens(&p); if (is_k(&p, K.KRBrace)) { next_tok(&p) } }
+            }
+            skip_nl(&p)
+            continue
+        }
+        next_tok(&p); skip_nl(&p)
+    }
+
+    if (stc == 0 && fnc == 0) { return src }
+
+    *i64 inst_names = alloc(8*256) as *i64
+    *i64 inst_args = alloc(8*256) as *i64
+    i64 instc = 0
+
+    // collect explicit instantiations: Name<...> not part of template decl
+    i64 si = 0
+    while (si < src_n) {
+        *u8 ch = (src as i64 + si) as *u8
+        if (is_alpha(*ch)) {
+            i64 sj = si
+            while (sj < src_n) { *u8 cj = (src as i64 + sj) as *u8; if (is_alnum(*cj)) { sj = sj + 1 } else { break } }
+            *u8 nm = str_copy_n((src as i64 + si) as *u8, sj-si)
+            if (sj < src_n) {
+                *u8 lt = (src as i64 + sj) as *u8
+                if (*lt == 60) {
+                    i64 k = sj
+                    i32 depth = 0
+                    while (k < src_n) { *u8 ck = (src as i64 + k) as *u8; if (*ck == 60) { depth = depth + 1 }; if (*ck == 62) { depth = depth - 1; if (depth == 0) { break } }; k = k + 1 }
+                    if (k < src_n) {
+                        *u8 args = str_copy_n((src as i64 + sj + 1) as *u8, k - (sj+1))
+                        bool is_tmpl = gen_is_tmpl_name(st_names, stc, nm) || gen_is_tmpl_name(fn_names, fnc, nm)
+                        if (is_tmpl) {
+                            // skip if this is the template declaration itself
+                            bool is_decl = false
+                            // look back for 'struct ' or 'fn '
+                            i64 bk = si - 1
+                            while (bk >= 0) { *u8 cb=(src as i64+bk) as *u8; if (*cb == 32 || *cb == 9 || *cb == 10 || *cb == 13) { bk=bk-1 } else { break } }
+                            if (bk >= 1) {
+                                *u8 c1=(src as i64+bk) as *u8; *u8 c2=(src as i64+bk-1) as *u8
+                                if (*c1 == 110 && *c2 == 102) { is_decl = true } // fn
+                                if (bk >= 5) { *u8 s0=(src as i64+bk-5) as *u8; if (st.equals_n(s0, "struct", 6)) { is_decl = true } }
+                            }
+                            *u8 tparams = ""
+                            if (gen_is_tmpl_name(st_names, stc, nm)) { tparams = gen_tmpl_params(st_names, st_params, stc, nm) }
+                            if (gen_is_tmpl_name(fn_names, fnc, nm)) { tparams = gen_tmpl_params(fn_names, fn_params, fnc, nm) }
+                            bool selfp = st.str_equal(args, tparams)
+                            if ((!is_decl) && (!selfp) && gen_is_concrete_args(args, tparams)) {
+                                i64 want = gen_arg_count(tparams)
+                                i64 got = gen_arg_count(args)
+                                if (want != got) {
+                                    diag_write("error[E131]: ")
+                                    diag_write("generic `")
+                                    diag_write(nm)
+                                    diag_write("` expects ")
+                                    if (want == 1) { diag_write("1 type argument") } else { diag_write("N type arguments") }
+                                    diag_write_nl("")
+                                    *gerr = 1
+                                }
+                                if (*gerr == 0) { gen_inst_add(inst_names, inst_args, &instc, nm, args) }
+                            }
+                        }
+                    }
+                }
+            }
+            si = sj
+        } else { si = si + 1 }
+        if (*gerr != 0) { return src }
+    }
+
+    // build output by rewriting source: replace explicit generic uses and inferred bare fn calls
+    *u8 out = alloc(src_n * 4 + 65536)
+    i64 oi = 0
+    i64 cap = src_n * 4 + 65536
+    i64 i = 0
+    while (i < src_n) {
+        *u8 ch = (src as i64 + i) as *u8
+        u8 c = *ch
+        if (is_alpha(c)) {
+            i64 j = i
+            while (j < src_n) { *u8 cj=(src as i64+j) as *u8; if (is_alnum(*cj)) { j=j+1 } else { break } }
+            *u8 nm = str_copy_n((src as i64+i) as *u8, j-i)
+            // explicit generic: Name<...>
+            if (j < src_n) {
+                *u8 lt = (src as i64 + j) as *u8
+                if (*lt == 60 && (gen_is_tmpl_name(st_names, stc, nm) || gen_is_tmpl_name(fn_names, fnc, nm))) {
+                    i64 k = j
+                    i32 depth = 0
+                    while (k < src_n) { *u8 ck=(src as i64+k) as *u8; if (*ck==60) { depth=depth+1 }; if (*ck==62) { depth=depth-1; if (depth==0) { break } }; k=k+1 }
+                    if (k < src_n) {
+                        *u8 args = str_copy_n((src as i64 + j + 1) as *u8, k-(j+1))
+                        *u8 tparams = ""
+                        if (gen_is_tmpl_name(st_names, stc, nm)) { tparams = gen_tmpl_params(st_names, st_params, stc, nm) }
+                        if (gen_is_tmpl_name(fn_names, fnc, nm)) { tparams = gen_tmpl_params(fn_names, fn_params, fnc, nm) }
+                        // check it's a declaration? skip rewriting decl name
+                        bool is_decl = false
+                        i64 bk = i - 1
+                        while (bk >= 0) { *u8 cb=(src as i64+bk) as *u8; if (*cb == 32 || *cb == 9 || *cb == 10 || *cb == 13) { bk=bk-1 } else { break } }
+                        if (bk >= 1) {
+                            *u8 c1=(src as i64+bk) as *u8
+                            *u8 c2=(src as i64+bk-1) as *u8
+                            if (*c1 == 110 && *c2 == 102) { is_decl = true }
+                            if (bk >= 5) { *u8 s0=(src as i64+bk-5) as *u8; if (st.equals_n(s0, "struct", 6)) { is_decl = true } }
+                        }
+                        if (!is_decl && !st.str_equal(args, tparams) && gen_is_concrete_args(args, tparams)) {
+                            *u8 mangled = gen_mangled_inst(nm, args)
+                            i64 ml = st.str_length(mangled)
+                            i64 z = 0
+                            while (z < ml) { *u8 sp=(mangled as i64+z) as *u8; *u8 dp=(out as i64+oi) as *u8; *dp=*sp; oi=oi+1; z=z+1 }
+                            i = k + 1
+                            continue
+                        }
+                    }
+                }
+            }
+            // inferred bare fn template call: name(
+            if (gen_is_tmpl_name(fn_names, fnc, nm) && j < src_n) {
+                *u8 nx = (src as i64 + j) as *u8
+                if (*nx == 40) {
+                    // ensure not a declaration
+                    bool is_decl = false
+                    i64 bk = i - 1
+                    while (bk >= 0) { *u8 cb=(src as i64+bk) as *u8; if (*cb == 32 || *cb == 9 || *cb == 10 || *cb == 13) { bk=bk-1 } else { break } }
+                    if (bk >= 1) { *u8 c1=(src as i64+bk) as *u8; *u8 c2=(src as i64+bk-1) as *u8; if (*c1 == 110 && *c2 == 102) { is_decl = true } }
+                    if (!is_decl) {
+                        *u8 inferred = gen_infer_call_args(src, src_n, nm, fn_names, fn_params, fn_bodies, fnc, j)
+                        if (st.str_length(inferred) > 0) {
+                            gen_inst_add(inst_names, inst_args, &instc, nm, inferred)
+                            *u8 mangled = gen_mangled_inst(nm, inferred)
+                            i64 ml = st.str_length(mangled)
+                            i64 z = 0
+                            while (z < ml) { *u8 sp=(mangled as i64+z) as *u8; *u8 dp=(out as i64+oi) as *u8; *dp=*sp; oi=oi+1; z=z+1 }
+                            i = j
+                            continue
+                        }
+                        diag_write("error[E130]: cannot infer generic type parameter for `")
+                        diag_write(nm)
+                        diag_write_nl("`")
+                        diag_write_nl("  = help: provide explicit type arguments")
+                        *gerr = 1
+                        i = src_n
+                        continue
+                    }
+                }
+            }
+            // default: copy identifier
+            i64 z = i
+            while (z < j) { *u8 sp=(src as i64+z) as *u8; *u8 dp=(out as i64+oi) as *u8; *dp=*sp; oi=oi+1; z=z+1 }
+            i = j
+            continue
+        }
+        *u8 dp=(out as i64+oi) as *u8; *dp=c; oi=oi+1; i=i+1
+    }
+    *u8 oe=(out as i64+oi) as *u8; *oe=0
+
+    // stub template declarations in out (body text is unchanged by rewrite pass)
+    i64 zzi = 0
+    while (zzi < fnc) {
+        *u8 bn = fn_names[zzi] as *u8
+        *u8 body = fn_bodies[zzi] as *u8
+        *u8 stub = str_cat3("fn ", bn, "__tmpl() -> i64 {{ return 0 }}")
+        out = gen_replace_str(out, body, stub)
+        zzi = zzi + 1
+    }
+    zzi = 0
+    while (zzi < stc) {
+        *u8 bn = st_names[zzi] as *u8
+        *u8 body = st_bodies[zzi] as *u8
+        *u8 stub = str_cat3("struct ", bn, "__tmpl {{ i64 __dummy }}")
+        out = gen_replace_str(out, body, stub)
+        zzi = zzi + 1
+    }
+
+    // append instantiated defs
+    i64 ii = 0
+    while (ii < instc) {
+        *u8 base = inst_names[ii] as *u8
+        *u8 args = inst_args[ii] as *u8
+        i64 ti = 0
+        while (ti < stc) {
+            if (st.str_equal(st_names[ti] as *u8, base)) {
+                *u8 body = st_bodies[ti] as *u8
+                *u8 params = st_params[ti] as *u8
+                i64 pc = gen_arg_count(params)
+                *i64 pnames = alloc(8*8) as *i64
+                *i64 pargs = alloc(8*8) as *i64
+                i64 pi = 0
+                while (pi < pc) { pnames[pi]=gen_trim(gen_arg_nth(params,pi)) as i64; pargs[pi]=gen_trim(gen_arg_nth(args,pi)) as i64; pi = pi + 1 }
+                *u8 inst = gen_replace_ident_n(body, pnames, pargs, pc)
+                // E133: recursive generic struct (self-reference after substitution, excluding header)
+                *u8 selfref = str_cat3(base, "<", args)
+                selfref = str_cat2(selfref, ">")
+                i64 selfp1 = gen_find_char(inst, 123) // '{'
+                if (selfp1 >= 0) {
+                    *u8 bodypart = (inst as i64 + selfp1) as *u8
+                    if (gen_contains(bodypart, selfref)) {
+                        diag_write("error[E133]: recursive generic struct `")
+                        diag_write(base)
+                        diag_write_nl("` is not supported yet")
+                        diag_write_nl("  = help: use a raw pointer and a concrete struct instead")
+                        *gerr = 1
+                    }
+                }
+                if (*gerr == 0) {
+                    *u8 mangled = gen_mangled_inst(base, args)
+                    inst = gen_replace_ident(inst, base, mangled)
+                    *u8 needle = str_cat3("struct ", mangled, "<")
+                    needle = str_cat2(needle, args)
+                    needle = str_cat2(needle, ">")
+                    *u8 repl = str_cat2("struct ", mangled)
+                    inst = gen_replace_str(inst, needle, repl)
+                    *u8 needle2 = str_cat3("struct ", mangled, "<")
+                    needle2 = str_cat2(needle2, params)
+                    needle2 = str_cat2(needle2, ">")
+                    inst = gen_replace_str(inst, needle2, repl)
+                    i64 rj = 0
+                    while (rj < instc) {
+                        *u8 rb = inst_names[rj] as *u8
+                        *u8 ra = inst_args[rj] as *u8
+                        *u8 rn = str_cat3(rb, "<", ra)
+                        rn = str_cat2(rn, ">")
+                        inst = gen_replace_str(inst, rn, gen_mangled_inst(rb, ra))
+                        rj = rj + 1
+                    }
+                    out = str_cat3(out, "\n", inst)
+                }
+            }
+            ti = ti + 1
+        }
+        i64 fi = 0
+        while (fi < fnc) {
+            if (st.str_equal(fn_names[fi] as *u8, base)) {
+                *u8 body = fn_bodies[fi] as *u8
+                *u8 params = fn_params[fi] as *u8
+                i64 pc = gen_arg_count(params)
+                *i64 pnames = alloc(8*8) as *i64
+                *i64 pargs = alloc(8*8) as *i64
+                i64 pi = 0
+                while (pi < pc) { pnames[pi]=gen_trim(gen_arg_nth(params,pi)) as i64; pargs[pi]=gen_trim(gen_arg_nth(args,pi)) as i64; pi = pi + 1 }
+                *u8 inst = gen_replace_ident_n(body, pnames, pargs, pc)
+                *u8 mangled = gen_mangled_inst(base, args)
+                inst = gen_replace_ident(inst, base, mangled)
+                *u8 needle = str_cat3("fn ", mangled, "<")
+                needle = str_cat2(needle, args)
+                needle = str_cat2(needle, ">")
+                *u8 repl = str_cat2("fn ", mangled)
+                inst = gen_replace_str(inst, needle, repl)
+                *u8 needle2 = str_cat3("fn ", mangled, "<")
+                needle2 = str_cat2(needle2, params)
+                needle2 = str_cat2(needle2, ">")
+                inst = gen_replace_str(inst, needle2, repl)
+                i64 rj = 0
+                while (rj < instc) {
+                    *u8 rb = inst_names[rj] as *u8
+                    *u8 ra = inst_args[rj] as *u8
+                    *u8 rn = str_cat3(rb, "<", ra)
+                    rn = str_cat2(rn, ">")
+                    inst = gen_replace_str(inst, rn, gen_mangled_inst(rb, ra))
+                    rj = rj + 1
+                }
+                out = str_cat3(out, "\n", inst)
+            }
+            fi = fi + 1
+        }
+        ii = ii + 1
+    }
+
+    if (*gerr != 0) { return src }
+
+    // final pass: replace any remaining concrete generic uses
+    i64 rj2 = 0
+    while (rj2 < instc) {
+        *u8 rb = inst_names[rj2] as *u8
+        *u8 ra = inst_args[rj2] as *u8
+        *u8 rn = str_cat3(rb, "<", ra)
+        rn = str_cat2(rn, ">")
+        out = gen_replace_str(out, rn, gen_mangled_inst(rb, ra))
+        rj2 = rj2 + 1
+    }
+    return out
+}
 fn m8_normalize_target(*u8 t) -> *u8 {
     if (st.str_equal(t, "windows") || st.str_equal(t, "win64") || st.str_equal(t, "windows-x64")) { return str_dup2("x86_64-pc-windows-gnu") }
     if (st.str_equal(t, "windows-msvc")) { return str_dup2("x86_64-pc-windows-msvc") }
@@ -4694,6 +5537,7 @@ fn m8_print_help() {
     println "  -V, --version      Show version"
 }
 
+
 fn main() -> i32 {
     *u8 inpath = env.get("QORX_SELFHOST_INPUT")
     *u8 outbin = env.get("QORX_SELFHOST_OUT")
@@ -4772,6 +5616,11 @@ fn main() -> i32 {
     *u8 src = ld.out
     i64 src_n = ld.len
     if (src_n < 0) { src_n = 0 }
+
+    i32 generr = 0
+    src = gen_mono(src, src_n, &generr)
+    if (generr != 0) { return 1 }
+    src_n = st.str_length(src)
 
     if (!sem_check(src, src_n)) { return 1 }
 
