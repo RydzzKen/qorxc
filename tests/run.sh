@@ -869,6 +869,17 @@ if command -v od >/dev/null 2>&1; then
 fi
 pass "windows freestanding COFF object"
 
+if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+  "$QORXC" "$tmpdir/winobj.qrx" --target windows -o "$tmpdir/winhello.exe"
+  [ -s "$tmpdir/winhello.exe" ] || fail "windows hosted exe generated"
+  if command -v file >/dev/null 2>&1; then
+    file "$tmpdir/winhello.exe" | grep -q "PE32+" || fail "windows hosted exe is PE32+"
+  fi
+  pass "windows hosted PE link (mingw-w64)"
+else
+  echo "SKIP: windows hosted PE link (mingw-w64 not found)"
+fi
+
 echo "== m8 selfhost std foundations =="
 cat > "$tmpdir/fsstr.qrx" << Q
 #using <fs> as fs
@@ -2293,6 +2304,22 @@ grep -q "recursive generic struct" "$tmpdir/hs_f4_e133.err" || fail "selfhost F4
 # Driver parity: selfhost compiler can emit IR for a generic program with explicit target
 env QORX_SELFHOST_INPUT="$tmpdir/hs_f4_generics.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_f4_generics_win" "$tmpdir/qorxselfc" --emit-llvm --target windows >/tmp/qorxselfc_m8d5f4_target.log 2>&1
 grep -q 'target triple = "x86_64-pc-windows-gnu"' "$tmpdir/hs_f4_generics_win.ll" || fail "selfhost F4 target triple"
+
+if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+  cat > "$tmpdir/hs_winhost.qrx" << 'Q'
+fn main() -> i32 {
+    return 0
+}
+Q
+  env QORX_SELFHOST_INPUT="$tmpdir/hs_winhost.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_winhost.exe" "$tmpdir/qorxselfc" --target windows >/tmp/qorxselfc_m8_winhost.log 2>&1
+  [ -s "$tmpdir/hs_winhost.exe" ] || fail "selfhost windows hosted exe generated"
+  if command -v file >/dev/null 2>&1; then
+    file "$tmpdir/hs_winhost.exe" | grep -q "PE32+" || fail "selfhost windows hosted exe is PE32+"
+  fi
+  pass "selfhost windows hosted PE link (mingw-w64)"
+else
+  echo "SKIP: selfhost windows hosted PE link (mingw-w64 not found)"
+fi
 pass "selfhost generics and driver parity"
 
 echo "== selfhost CLI and package parity (M8e-E1/E2) =="

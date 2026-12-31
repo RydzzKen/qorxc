@@ -913,6 +913,31 @@ fn main() {
     if strip && !freestanding {
         cmd.arg("-Wl,--strip-all").arg("-Wl,--build-id=none");
     }
+    if triple.contains("windows-gnu") && !freestanding {
+        // Help clang find mingw-w64 sysroot and libgcc on common Linux layouts.
+        let mingw_arch = if triple.starts_with("x86_64") { "x86_64-w64-mingw32" }
+            else if triple.starts_with("i686") { "i686-w64-mingw32" }
+            else if triple.starts_with("aarch64") { "aarch64-w64-mingw32" }
+            else { "" };
+        if !mingw_arch.is_empty() {
+            let sysroot = std::path::PathBuf::from(format!("/usr/{}", mingw_arch));
+            if sysroot.exists() {
+                cmd.arg(format!("--sysroot={}", sysroot.display()));
+            }
+            let gcc = format!("{}-gcc", mingw_arch);
+            if let Ok(outp) = Command::new(&gcc).arg("-print-libgcc-file-name").output() {
+                if outp.status.success() {
+                    let p = String::from_utf8_lossy(&outp.stdout).trim().to_string();
+                    if !p.is_empty() {
+                        let libdir = std::path::Path::new(&p).parent().map(|d| d.to_path_buf());
+                        if let Some(dir) = libdir {
+                            if dir.exists() { cmd.arg("-L").arg(dir); }
+                        }
+                    }
+                }
+            }
+        }
+    }
     let status = cmd.status().unwrap_or_else(|_| fail("clang not found (required to build)"));
     if !status.success() {
         if triple.contains("windows") && !freestanding {
