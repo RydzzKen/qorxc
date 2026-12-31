@@ -2,3 +2,9 @@
 /.codegraph/
 /examples/*
 !/examples/*.qrx
+!/examples/kernel/
+!/examples/kernel/kernel.qrx
+!/examples/kernel/boot.S
+!/examples/kernel/linker.ld
+!/examples/kernel/build.sh
+!/examples/kernel/kernel.kr

@@ -1,0 +1,18 @@
+#using <core/cpu>
+
+#[packed]
+struct VgaEntry {
+    u8 ascii
+    u8 color
+}
+
+#[no_mangle]
+fn kernel_main() {
+    volatile *VgaEntry vga = 0xb8000 as *VgaEntry
+    vga->ascii = 'K'
+    vga->color = 0x1F
+
+    while (true) {
+        cpu.halt()
+    }
+}
