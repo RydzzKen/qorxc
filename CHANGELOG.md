@@ -6,6 +6,8 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
 ### Added
 - M8 generics (bootstrap): generic functions and structs with monomorphization (`fn id<T>(...)`, `struct Box<T> { ... }`), explicit type arguments (`id<i64>(1)`), basic inference from arguments/return context, nested generic type arguments, and diagnostics (`E130` cannot infer, `E131` wrong arity/not generic, `E132` missing type args, `E133` recursive generic struct).
 - M8 package manager (bootstrap): `qorxc new/init/build/run` with `qorx.toml` manifests, local path dependencies (including transitive deps), generated `qorx.lock`, package-root module resolution (`#using <dep>` / `<dep/...>` and `<package/...>`), `--release`, and `--manifest-path`.

@@ -7347,7 +7347,7 @@ fn m8e_direct_main(*u8 buf, i64 bn, i64 argc, i64 start, bool run_mode) -> i32 {
             m8_print_help()
             return 0
         } else if (st.str_equal(a, "-V") || st.str_equal(a, "--version")) {
-            println "qorxc 0.2.0"
+            println "qorxc 0.3.0"
             return 0
         } else if (st.str_equal(a, "-o")) {
             if (i + 1 >= argc) {

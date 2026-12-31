@@ -2303,7 +2303,7 @@ grep -q "Usage:" "$tmpdir/hs_e1_help.out" || fail "selfhost E1 help usage"
 grep -q "qorxc build" "$tmpdir/hs_e1_help.out" || fail "selfhost E1 help package commands"
 grep -q -- "--freestanding" "$tmpdir/hs_e1_help.out" || fail "selfhost E1 help options"
 hs_e1_version="$("$tmpdir/qorxselfc" --version 2>&1)"
-assert_eq "selfhost E1 version" "qorxc 0.2.0" "$hs_e1_version"
+assert_eq "selfhost E1 version" "qorxc 0.3.0" "$hs_e1_version"
 
 set +e
 env -u QORX_SELFHOST_INPUT -u QORX_SELFHOST_OUT "$tmpdir/qorxselfc" --bogus >"$tmpdir/hs_e1_bogus.out" 2>"$tmpdir/hs_e1_bogus.err"
@@ -2722,7 +2722,7 @@ echo "$hs_e4_install" | grep -q "installed qorxc (selfhost) to $hs_e4_prefix/bin
 [ -x "$hs_e4_prefix/bin/qorxc" ] || fail "selfhost E4 installed binary"
 [ -f "$hs_e4_prefix/share/qorx/std/process.qrx" ] || fail "selfhost E4 installed std process.qrx"
 [ -f "$hs_e4_prefix/share/qorx/std/core/simd.qrx" ] || fail "selfhost E4 installed std core/simd.qrx"
-assert_eq "selfhost E4 installed version" "qorxc 0.2.0" "$("$hs_e4_prefix/bin/qorxc" --version 2>&1)"
+assert_eq "selfhost E4 installed version" "qorxc 0.3.0" "$("$hs_e4_prefix/bin/qorxc" --version 2>&1)"
 
 hs_e4_work="$tmpdir/hs_e4_work"
 hs_e4_home="$tmpdir/hs_e4_home"
