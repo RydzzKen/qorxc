@@ -111,6 +111,7 @@ fn main() -> i32 {
 - M6 bootstrap std/runtime examples: UDP sockets (`net` via extern C), pthread threads, `core/simd` (`Vec4`/`dot`), `alloc` (malloc/free)
 - Process module bootstrap (`std/process.qrx`): `run`/`spawn`/`status`/`output`
 - Bundled stdlib & module tooling: `qorxc std list/install/which/paths`, embedded `std/` works after `cargo install`, `QORX_STD_PATH` override, informative E201/E202 module diagnostics
+- `std/stdio` (basic): buffer-based stdin helpers (`read_line`, `read_stdin`, `read_password`, `read_password_masked`, `prompt_line`, `prompt_password`)
 - Generics (M8): monomorphized generic functions and structs (`fn id<T>(T x) -> T`, `struct Box<T> { T value }`), explicit type args (`id<i64>(1)`), and basic inference
 - Package manager (M8 bootstrap): `qorxc new/init/build/run`, `qorx.toml` manifest, local path dependencies, transitive deps, and `qorx.lock`
 - Self-hosted drop-in compiler (M8e): `selfhost/src/compiler.qrx` implements CLI/driver, package manager, std resolution/tooling (`std list/install/which/paths`, `QORX_STD_PATH`, embedded std), and global install via `scripts/install-selfhost.sh`

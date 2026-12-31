@@ -111,6 +111,7 @@ fn main() -> i32 {
 - Bootstrap std/runtime M6: UDP socket (`net` via extern C), thread pthread, `core/simd` (`Vec4`/`dot`), `alloc` (malloc/free)
 - Bootstrap modul process (`std/process.qrx`): `run`/`spawn`/`status`/`output`
 - Stdlib bawaan & tooling modul: `qorxc std list/install/which/paths`, `std/` ter-embed jadi langsung jalan setelah `cargo install`, override `QORX_STD_PATH`, diagnostik modul E201/E202 informatif
+- `std/stdio` (dasar): helper stdin berbasis buffer (`read_line`, `read_stdin`, `read_password`, `read_password_masked`, `prompt_line`, `prompt_password`)
 - Generics (M8): fungsi dan struct generic monomorphized (`fn id<T>(T x) -> T`, `struct Box<T> { T value }`), argumen tipe eksplisit (`id<i64>(1)`), dan inferensi dasar
 - Package manager (bootstrap M8): `qorxc new/init/build/run`, manifest `qorx.toml`, dependency path lokal, dependency transitif, dan `qorx.lock`
 - Compiler self-hosted drop-in (M8e): `selfhost/src/compiler.qrx` mengimplementasikan CLI/driver, package manager, resolusi/tooling std (`std list/install/which/paths`, `QORX_STD_PATH`, std ter-embed), dan instal global lewat `scripts/install-selfhost.sh`
