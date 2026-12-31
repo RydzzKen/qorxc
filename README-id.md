@@ -53,6 +53,17 @@ qorxc run examples/hello.qrx           # kompilasi lalu jalankan
 qorxc examples/hello.qrx               # kompilasi saja (output ./examples/hello dan ./examples/hello.ll)
 qorxc examples/hello.qrx -o hello      # set nama output
 qorxc examples/hello.qrx -o hello -s   # strip simbol
+qorxc examples/hello.qrx --release     # optimasi (-O2)
+qorxc examples/hello.qrx --target windows --emit-llvm  # IR target Windows
+
+qorxc new myapp                        # buat package
+qorxc build                            # build package saat ini (qorx.toml)
+qorxc run                              # build lalu jalankan package saat ini
+qorxc run --manifest-path path/to/qorx.toml -- arg1  # jalankan dari direktori mana pun
+qorxc std list                         # daftar modul std bawaan
+qorxc std install --prefix "$HOME/.local"   # pasang source std ke disk
+qorxc std which process                # tampilkan lokasi resolusi modul
+qorxc std paths                        # tampilkan direktori std yang dicari
 qorxc --help
 ```
 

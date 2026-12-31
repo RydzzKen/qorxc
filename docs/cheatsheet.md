@@ -27,6 +27,7 @@ For the original design direction, see [PRD.md](../PRD.md).
 - [IO (basic)](#io-basic)
 - [Modules (basic)](#modules-basic)
 - [Package Manager (M8 bootstrap)](#package-manager-m8-bootstrap)
+- [Self-hosted compiler and global install (M8e)](#self-hosted-compiler-and-global-install-m8e)
 - [Process (bootstrap)](#process-bootstrap)
 - [FS / String / Env / Path / Buffer std (M8d1 foundations)](#fs--string--env--path--buffer-std-m8d1-foundations)
 - [Freestanding / Kernel (M5 bootstrap)](#freestanding--kernel-m5-bootstrap)
@@ -50,10 +51,10 @@ qorxc --help                         # show help
 qorxc new myapp                      # create a package
 qorxc init                           # initialize current directory as a package
 qorxc build [--release]              # build current package (qorx.toml)
-qorxc run [--release]                # build and run current package
+qorxc run [--release] [-- args...]   # build and run current package
 
 qorxc std list                       # list bundled std modules
-qorxc std install [--user|--prefix <dir>]  # install bundled std to disk
+qorxc std install [--user|--system|--prefix <dir>]  # install bundled std to disk
 qorxc std which process              # show where a module resolves from
 qorxc std paths                      # show searched std directories
 ```
@@ -461,9 +462,9 @@ mylib = { path = "../mylib" }
 Current behavior:
 - `qorxc new <dir>` creates a package skeleton (`qorx.toml`, `src/main.qrx`).
 - `qorxc init [dir]` initializes a package manifest/skeleton.
-- `qorxc build` resolves local path dependencies (transitively), writes `qorx.lock`, then compiles the package entry.
-- `qorxc run` builds and runs the package binary (extra args are passed to the program).
-- Package module resolution includes dependency package roots and the current package root.
+- `qorxc build` resolves local path dependencies (transitively), writes `qorx.lock`, then compiles the package entry. It accepts `--release`, `--strip`, `--target <target>`, and `--manifest-path <qorx.toml>`.
+- `qorxc run` builds and runs the package binary. Extra program arguments go after `--`; it also accepts `--manifest-path <qorx.toml>` to run a package from another directory.
+- Package module resolution includes dependency package roots and the current package root; `QORX_PKG_ROOTS` can provide extra package roots.
 
 Current limits:
 - Local path dependencies only (no registry/version solver).
@@ -477,7 +478,11 @@ bash scripts/install-selfhost.sh --prefix "$HOME/.local"
 # -> $HOME/.local/share/qorx/std
 ```
 
-The Qorx-written compiler in `selfhost/src/compiler.qrx` is a drop-in `qorxc` with CLI/driver parity, the package manager, `std list/install/which/paths`, `QORX_STD_PATH` support (override replaces default filesystem search), executable-relative std layout search (`<prefix>/bin/qorxc` finds `<prefix>/share/qorx/std`), and embedded std (`selfhost/src/std_bundle.qrx`, generated from `std/` by `scripts/gen-selfhost-std-bundle.py`). The install script supports `--bootstrap <path>`/`QORXC`, `--bindir <dir>`, `--no-std`, and `--fixed-point` (rebuild with itself before installing).
+The Qorx-written compiler in `selfhost/src/compiler.qrx` is a drop-in `qorxc` with CLI/driver parity, the package manager, `std list/install/which/paths`, `QORX_STD_PATH` support (override replaces default filesystem search), executable-relative std layout search (`<prefix>/bin/qorxc` finds `<prefix>/share/qorx/std`), and embedded std (`selfhost/src/std_bundle.qrx`, generated from `std/` by `scripts/gen-selfhost-std-bundle.py`). The install script supports `--bootstrap <path>`/`QORXC`, `--bindir <dir>`, `--no-std`, and `--fixed-point` (rebuild with itself before installing). For example, to override an existing cargo-installed `qorxc`:
+
+```sh
+bash scripts/install-selfhost.sh --prefix /usr/local --bindir "$HOME/.cargo/bin"
+```
 
 ## FS / String / Env / Path / Buffer std (M8d1 foundations)
 

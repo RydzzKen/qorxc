@@ -59,7 +59,11 @@ qorxc examples/hello.qrx --target windows --emit-llvm  # emit Windows-target IR
 qorxc new myapp                        # create a package
 qorxc build                            # build current package (qorx.toml)
 qorxc run                              # build and run current package
+qorxc run --manifest-path path/to/qorx.toml -- arg1  # run from any directory
 qorxc std list                         # list bundled std modules
+qorxc std install --prefix "$HOME/.local"   # install std sources to disk
+qorxc std which process                # show where a module resolves from
+qorxc std paths                        # show searched std directories
 qorxc --help
 ```
 
