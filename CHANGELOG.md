@@ -6,9 +6,14 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
 ### Added
 - H1 release hygiene and path hiding: `-s`/`--strip` now links with `--strip-all` and `--build-id=none`; `--obf-paths` hashes source and std paths to random 8-character IDs for LLVM `source_filename` and compile diagnostics in both the Rust and selfhost compilers, with `qorxc build`/`run` forwarding and integration coverage for stripped binaries and path-free IR/binaries.
 - H2 string literal protection: `--obf-strings` encrypts user string literals with a random per-compilation XOR key, decrypts to stack buffers at runtime, and wipes temporary print/format buffers after use in both the Rust and selfhost compilers; `--obfuscate` enables available obfuscation (H1+H2) and implies `--strip`.
+- `std/stdio` module: buffer-based stdin input (`read_stdin`, `read_line`), secret input (`read_password` no-echo, `read_password_masked`), and prompt helpers (`prompt_line`, `prompt_password`).
+- Windows hosted linking fix (M8c): auto-detect mingw-w64 sysroot/libgcc paths for `windows-gnu` targets in both Rust and selfhost compilers, with guarded CI/test coverage.
+- Binary distribution (M12): GitHub release workflow for `x86_64`/`aarch64` Linux binaries plus `scripts/install.sh` one-liner installer with checksum verification.
 
 ## [0.3.0] - 2026-12-31
 

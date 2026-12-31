@@ -409,6 +409,27 @@ fn main() -> i32 {
 }
 ```
 
+## Stdio / Input (basic)
+
+```qorx
+#using <stdio> as stdio
+
+fn main() -> i32 {
+    [128]u8 name
+    i64 n = stdio.prompt_line("Name: ", &name[0], 128)
+    if (n >= 0) {
+        println &name[0]
+    }
+
+    [128]u8 pw
+    stdio.prompt_password("Password: ", &pw[0], 128)      // no echo
+    stdio.read_password_masked(&pw[0], 128, 42)            // '*' mask
+    return 0
+}
+```
+
+Buffer-based helpers: `read_stdin`, `read_line` (strips `\n`/`\r`), `read_password` (no echo), `read_password_masked` (mask char, TTY fallback to plain read), `prompt_line`, `prompt_password`.
+
 ## Modules (basic)
 
 ```qorx

@@ -482,6 +482,50 @@ echo "$user_install_out" | grep -q "installed" || fail "std install --user outpu
 [ -f "$xdg/qorx/std/process.qrx" ] || fail "std install --user process.qrx"
 pass "std install --user"
 
+echo "== std stdio =="
+cat > "$tmpdir/stdio_test.qrx" << 'Q'
+#using <stdio> as stdio
+
+fn main() -> i32 {
+    [128]u8 buf
+    i64 n = stdio.read_line(&buf[0], 128)
+    println n
+    println &buf[0]
+    return 0
+}
+Q
+stdio_out="$(printf "hello\n" | "$QORXC" run "$tmpdir/stdio_test.qrx" 2>&1)"
+assert_eq "stdio read_line" $'5\nhello' "$stdio_out"
+
+cat > "$tmpdir/stdio_pw.qrx" << 'Q'
+#using <stdio> as stdio
+
+fn main() -> i32 {
+    [128]u8 buf
+    i64 n = stdio.prompt_password("pw: ", &buf[0], 128)
+    println n
+    println &buf[0]
+    return 0
+}
+Q
+pw_out="$(printf "secret\n" | "$QORXC" run "$tmpdir/stdio_pw.qrx" 2>&1)"
+assert_eq "stdio prompt_password (non-tty fallback)" $'pw: 6\nsecret' "$pw_out"
+
+cat > "$tmpdir/stdio_mask.qrx" << 'Q'
+#using <stdio> as stdio
+
+fn main() -> i32 {
+    [128]u8 buf
+    i64 n = stdio.read_password_masked(&buf[0], 128, 42)
+    println n
+    println &buf[0]
+    return 0
+}
+Q
+mask_out="$(printf "abc\n" | "$QORXC" run "$tmpdir/stdio_mask.qrx" 2>&1)"
+assert_eq "stdio read_password_masked (non-tty fallback)" $'3\nabc' "$mask_out"
+pass "std stdio input helpers"
+
 # Isolated binary cwd with no std/ nearby: bundled std must still work.
 iso="$tmpdir/isolated"
 work="$tmpdir/work"
@@ -2330,7 +2374,7 @@ grep -q "Usage:" "$tmpdir/hs_e1_help.out" || fail "selfhost E1 help usage"
 grep -q "qorxc build" "$tmpdir/hs_e1_help.out" || fail "selfhost E1 help package commands"
 grep -q -- "--freestanding" "$tmpdir/hs_e1_help.out" || fail "selfhost E1 help options"
 hs_e1_version="$("$tmpdir/qorxselfc" --version 2>&1)"
-assert_eq "selfhost E1 version" "qorxc 0.3.0" "$hs_e1_version"
+assert_eq "selfhost E1 version" "qorxc 0.3.1" "$hs_e1_version"
 
 set +e
 env -u QORX_SELFHOST_INPUT -u QORX_SELFHOST_OUT "$tmpdir/qorxselfc" --bogus >"$tmpdir/hs_e1_bogus.out" 2>"$tmpdir/hs_e1_bogus.err"
@@ -2614,7 +2658,7 @@ echo "$hs_e3_paths_empty" | grep -q "no filesystem directories; bundled std stil
 
 hs_e3_prefix="$tmpdir/hs_e3_prefix"
 hs_e3_install="$("$tmpdir/qorxselfc" std install --prefix "$hs_e3_prefix" 2>&1)"
-echo "$hs_e3_install" | grep -q "installed 11 std modules to $hs_e3_prefix/share/qorx/std" || fail "selfhost E3 std install --prefix output"
+echo "$hs_e3_install" | grep -q "installed 12 std modules to $hs_e3_prefix/share/qorx/std" || fail "selfhost E3 std install --prefix output"
 [ -f "$hs_e3_prefix/share/qorx/std/process.qrx" ] || fail "selfhost E3 std install process.qrx"
 [ -f "$hs_e3_prefix/share/qorx/std/core/simd.qrx" ] || fail "selfhost E3 std install core/simd.qrx"
 
@@ -2622,10 +2666,10 @@ hs_e3_xdg="$tmpdir/hs_e3_xdg"
 hs_e3_home="$tmpdir/hs_e3_home"
 mkdir -p "$hs_e3_home"
 hs_e3_install_user="$(XDG_DATA_HOME="$hs_e3_xdg" HOME="$hs_e3_home" "$tmpdir/qorxselfc" std install --user 2>&1)"
-echo "$hs_e3_install_user" | grep -q "installed 11 std modules to $hs_e3_xdg/qorx/std" || fail "selfhost E3 std install --user output"
+echo "$hs_e3_install_user" | grep -q "installed 12 std modules to $hs_e3_xdg/qorx/std" || fail "selfhost E3 std install --user output"
 [ -f "$hs_e3_xdg/qorx/std/process.qrx" ] || fail "selfhost E3 std install --user process.qrx"
 hs_e3_install_home="$(env -u XDG_DATA_HOME HOME="$hs_e3_home" "$tmpdir/qorxselfc" std install --user 2>&1)"
-echo "$hs_e3_install_home" | grep -q "installed 11 std modules to $hs_e3_home/.local/share/qorx/std" || fail "selfhost E3 std install HOME fallback output"
+echo "$hs_e3_install_home" | grep -q "installed 12 std modules to $hs_e3_home/.local/share/qorx/std" || fail "selfhost E3 std install HOME fallback output"
 [ -f "$hs_e3_home/.local/share/qorx/std/process.qrx" ] || fail "selfhost E3 std install HOME fallback file"
 
 set +e
@@ -2749,7 +2793,7 @@ echo "$hs_e4_install" | grep -q "installed qorxc (selfhost) to $hs_e4_prefix/bin
 [ -x "$hs_e4_prefix/bin/qorxc" ] || fail "selfhost E4 installed binary"
 [ -f "$hs_e4_prefix/share/qorx/std/process.qrx" ] || fail "selfhost E4 installed std process.qrx"
 [ -f "$hs_e4_prefix/share/qorx/std/core/simd.qrx" ] || fail "selfhost E4 installed std core/simd.qrx"
-assert_eq "selfhost E4 installed version" "qorxc 0.3.0" "$("$hs_e4_prefix/bin/qorxc" --version 2>&1)"
+assert_eq "selfhost E4 installed version" "qorxc 0.3.1" "$("$hs_e4_prefix/bin/qorxc" --version 2>&1)"
 
 hs_e4_work="$tmpdir/hs_e4_work"
 hs_e4_home="$tmpdir/hs_e4_home"
