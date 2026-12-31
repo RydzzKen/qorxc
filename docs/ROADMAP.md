@@ -172,8 +172,8 @@ Goal: make the self-hosted `qorxc` installable as a prebuilt binary so end users
 
 | Milestone | Content | Done when | Status |
 | --- | --- | --- | --- |
-| M12a | Release artifacts: GitHub Actions builds the self-hosted `qorxc` for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` on version tags, runs smoke tests, and publishes tarballs plus `SHA256SUMS` | A tagged release publishes downloadable binaries for both Linux targets with verified checksums | `[~]` |
-| M12b | Binary installer: add `scripts/install.sh` that detects OS/arch, downloads the matching release asset, verifies SHA256, installs `qorxc` to a user-local bin by default, warns when `clang` is missing (no auto-install), and uses TTY-aware color with `NO_COLOR` support | Users can install `qorxc` with one command without Cargo/Rust; installer is clear in TTY and plain in CI/logs | `[~]` |
+| M12a | Release artifacts: GitHub Actions builds the self-hosted `qorxc` for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` on version tags, runs smoke tests, and publishes tarballs plus `SHA256SUMS` | A tagged release publishes downloadable binaries for both Linux targets with verified checksums | `[x]` |
+| M12b | Binary installer: add `scripts/install.sh` that detects OS/arch, downloads the matching release asset, verifies SHA256, installs `qorxc` to a user-local bin by default, warns when `clang` is missing (no auto-install), and uses TTY-aware color with `NO_COLOR` support | Users can install `qorxc` with one command without Cargo/Rust; installer is clear in TTY and plain in CI/logs | `[x]` |
 
 Notes:
 - Initial targets are `x86_64-linux` and `aarch64-linux` (native CI runners).
