@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+
+      - name: Show tool versions
+        run: |
+          rustc --version
+          cargo --version
+          clang --version | head -n 1
+
+      - name: Build Rust bootstrap compiler
+        run: cargo build --release --locked
+
+      - name: Build self-hosted qorxc
+        run: |
+          mkdir -p dist
+          ./target/release/qorxc selfhost/src/compiler.qrx --release -o dist/qorxc
+          chmod 755 dist/qorxc
+
+      - name: Smoke test
+        run: |
+          ./dist/qorxc --version
+          ./dist/qorxc std which io
+          cat > /tmp/hello.qrx << 'Q'
+          fn main() -> i32 {
+              println "hello from release build"
+              return 0
+          }
+          Q
+          ./dist/qorxc /tmp/hello.qrx -o /tmp/hello
+          /tmp/hello
+
+      - name: Package artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="dev-${GITHUB_SHA::7}"
+          fi
+          NAME="qorxc-${VERSION}-${{ matrix.target }}"
+          mkdir -p "pkg/${NAME}"
+          cp dist/qorxc "pkg/${NAME}/qorxc"
+          cp LICENSE "pkg/${NAME}/LICENSE"
+          cp README.md "pkg/${NAME}/README.md"
+          tar -C pkg -czf "${NAME}.tar.gz" "${NAME}"
+          sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
+          ls -lh "${NAME}.tar.gz" "${NAME}.tar.gz.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qorxc-${{ matrix.target }}
+          path: |
+            qorxc-*.tar.gz
+            qorxc-*.tar.gz.sha256
+
+  publish:
+    name: publish release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List artifacts
+        run: ls -lah artifacts
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum *.tar.gz | sort > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/*.tar.gz
+            artifacts/SHA256SUMS
+          generate_release_notes: true
+          fail_on_unmatched_files: true

@@ -26,9 +26,25 @@
 
 ## Kebutuhan
 
-Rust (cargo) dan clang 15 atau lebih baru.
+- **Pakai binary siap pakai:** `clang` 15+ (untuk compile/link), Linux x86_64/aarch64.
+- **Build dari source:** Rust (cargo) dan `clang` 15+.
 
 ## Mulai cepat
+
+Pasang binary self-hosted yang sudah jadi (disarankan, tanpa Rust/Cargo):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/RydzzKen/qorxc/master/scripts/install.sh | bash
+```
+
+Buat dan jalankan program kecil:
+
+```sh
+printf 'fn main() -> i32 {\n    println "Halo, Qorx!"\n    return 0\n}\n' > halo.qrx
+qorxc run halo.qrx
+```
+
+Atau build/pasang dari source (dari repo ini):
 
 ```sh
 cargo install --path .

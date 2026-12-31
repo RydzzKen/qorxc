@@ -166,6 +166,21 @@ M11 split (all optional):
 
 M11 depends on M8e being usable as the default compiler, but is independent of M9/M10 language work and can be scheduled alongside or after Phase 4. M11a–M11d preserve the current LLVM IR text pipeline; only M11e changes the compiler's dependency model.
 
+## Phase 7 — Binary distribution (planned)
+
+Goal: make the self-hosted `qorxc` installable as a prebuilt binary so end users do not need Rust/Cargo.
+
+| Milestone | Content | Done when | Status |
+| --- | --- | --- | --- |
+| M12a | Release artifacts: GitHub Actions builds the self-hosted `qorxc` for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` on version tags, runs smoke tests, and publishes tarballs plus `SHA256SUMS` | A tagged release publishes downloadable binaries for both Linux targets with verified checksums | `[~]` |
+| M12b | Binary installer: add `scripts/install.sh` that detects OS/arch, downloads the matching release asset, verifies SHA256, installs `qorxc` to a user-local bin by default, warns when `clang` is missing (no auto-install), and uses TTY-aware color with `NO_COLOR` support | Users can install `qorxc` with one command without Cargo/Rust; installer is clear in TTY and plain in CI/logs | `[~]` |
+
+Notes:
+- Initial targets are `x86_64-linux` and `aarch64-linux` (native CI runners).
+- The distributed artifact is the self-hosted compiler binary; std is embedded, so no separate std install is required.
+- `qorxc` still requires `clang` at runtime until M11 lands; runtime dependency checks are isolated so Phase 6/M11 can adjust them later.
+- `scripts/install-selfhost.sh` remains the source/bootstrap install path for developers.
+
 ## Related documents
 
 - [PRD.md](../PRD.md) — original design draft and open decisions (temporary; may be archived/removed later).

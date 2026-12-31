@@ -26,9 +26,25 @@
 
 ## Requirements
 
-Rust (cargo) and clang 15 or newer.
+- **To use a prebuilt binary:** `clang` 15+ (for compile/link), Linux x86_64/aarch64.
+- **To build from source:** Rust (cargo) and `clang` 15+.
 
 ## Quick start
+
+Install the prebuilt self-hosted binary (recommended, no Rust/Cargo):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/RydzzKen/qorxc/master/scripts/install.sh | bash
+```
+
+Create and run a small program:
+
+```sh
+printf 'fn main() -> i32 {\n    println "Hello, Qorx!"\n    return 0\n}\n' > hello.qrx
+qorxc run hello.qrx
+```
+
+Build/install from source instead (from this repo):
 
 ```sh
 cargo install --path .
