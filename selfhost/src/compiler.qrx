@@ -12,6 +12,13 @@ extern "C" {
     fn system(*u8 cmd) -> i32
     fn remove(*u8 path) -> i32
     fn write(i32 fd, *u8 buf, i64 n) -> i64
+    fn mkdir(*u8 path, i32 mode) -> i32
+    fn getcwd(*u8 buf, i64 size) -> *u8
+    fn opendir(*u8 path) -> *u8
+    fn readdir(*u8 dir) -> *u8
+    fn closedir(*u8 dir) -> i32
+    fn popen(*u8 cmd, *u8 mode) -> *u8
+    fn pclose(*u8 f) -> i32
 }
 
 fn is_alpha(u8 c) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
@@ -4153,6 +4160,7 @@ struct M8Loader {
     i64 seen_n
     i64 seen_cap
     i32 err
+    *u8 pkg_roots
 }
 
 fn m8_buf_add(*M8Loader ld, *u8 data, i64 n) {
@@ -4481,7 +4489,70 @@ fn m8_resolve_std(*u8 path, *u8 base) -> *u8 {
     return 0 as *u8
 }
 
-fn m8_resolve_module(*u8 path, i32 is_angle, *u8 base) -> *u8 {
+fn m8_resolve_pkg(*u8 path, *u8 pkg_roots, *i32 matched) -> *u8 {
+    *matched = 0
+    if (pkg_roots == 0 as *u8) { return 0 as *u8 }
+    i64 n = st.str_length(pkg_roots)
+    i64 i = 0
+    while (i <= n) {
+        i64 start = i
+        while (i < n) {
+            *u8 q = (pkg_roots as i64 + i) as *u8
+            if (*q == 10) { break }
+            i = i + 1
+        }
+        i64 le = i
+        if (le > start) {
+            i64 k = start
+            while (k < le) {
+                *u8 q = (pkg_roots as i64 + k) as *u8
+                if (*q == 9) { break }
+                k = k + 1
+            }
+            if (k < le) {
+                *u8 pname = str_copy_n((pkg_roots as i64 + start) as *u8, k - start)
+                *u8 psrc = str_copy_n((pkg_roots as i64 + k + 1) as *u8, le - k - 1)
+                bool hit = false
+                *u8 rel = str_dup2("")
+                if (st.str_equal(path, pname)) {
+                    hit = true
+                } else {
+                    *u8 pref = str_cat2(pname, "/")
+                    i64 np = st.str_length(pref)
+                    i64 npath = st.str_length(path)
+                    if (npath > np) {
+                        if (st.equals_n(path, pref, np)) {
+                            hit = true
+                            rel = str_sub(path, np)
+                        }
+                    }
+                }
+                if (hit) {
+                    *matched = 1
+                    if (st.str_length(rel) == 0) {
+                        *u8 c1 = m8_path_join(psrc, "mod.qrx")
+                        if (m8_path_exists(c1)) { return c1 }
+                        *u8 c2 = m8_path_join(psrc, str_cat2(pname, ".qrx"))
+                        if (m8_path_exists(c2)) { return c2 }
+                    } else {
+                        *u8 c1 = m8_path_join(psrc, str_cat2(rel, ".qrx"))
+                        if (m8_path_exists(c1)) { return c1 }
+                        *u8 c2 = m8_path_join(m8_path_join(psrc, rel), "mod.qrx")
+                        if (m8_path_exists(c2)) { return c2 }
+                    }
+                    print "error: E201: cannot find module `"; print path; print "` in package `"; print pname; println "`"
+                    print "  = help: dependency package `"; print pname; print "` is at `"; print psrc; println "`. Put the module in its src directory."
+                    return 0 as *u8
+                }
+            }
+        }
+        if (i >= n) { break }
+        i = i + 1
+    }
+    return 0 as *u8
+}
+
+fn m8_resolve_module(*u8 path, i32 is_angle, *u8 base, *u8 pkg_roots) -> *u8 {
     if (m8_is_builtin_module(path)) { return str_dup2("<builtin>") }
     if (m8_is_local_module(path, is_angle)) {
         *u8 cand = path
@@ -4494,9 +4565,12 @@ fn m8_resolve_module(*u8 path, i32 is_angle, *u8 base) -> *u8 {
         print "  = help: looked for `"; print cand; print "` relative to `"; print base; println "`. Check the path is correct and the file exists."
         return 0 as *u8
     }
+    i32 pmatched = 0
+    *u8 phit = m8_resolve_pkg(path, pkg_roots, &pmatched)
+    if (phit != 0 as *u8) { return phit }
+    if (pmatched != 0) { return 0 as *u8 }
     *u8 hit = m8_resolve_std(path, base)
     if (hit != 0 as *u8) { return hit }
-    if (m8_is_builtin_module(path)) { return str_dup2("<builtin>") }
     print "error: E201: module `"; print path; println "` not found"
     println "  = help: searched std/ and QORX_STD_PATH. Set QORX_STD_PATH or place module in std/."
     return 0 as *u8
@@ -4717,7 +4791,7 @@ fn m8_load_file(*M8Loader ld, *u8 path) -> bool {
     i64 di = 0
     while (di < dc) {
         *M8Dir d = (dirs as i64 + di * sizeof(M8Dir)) as *M8Dir
-        *u8 resolved = m8_resolve_module(d->path, d->is_angle, base)
+        *u8 resolved = m8_resolve_module(d->path, d->is_angle, base, ld->pkg_roots)
         if (resolved == 0 as *u8) { ld->err = 1; return false }
         if (st.str_equal(resolved, "<builtin>")) {
             // builtin module: no source to merge; alias prefix rewrite is harmless
@@ -5508,6 +5582,25 @@ fn gen_mono(*u8 src, i64 src_n, *i32 gerr) -> *u8 {
     }
     return out
 }
+fn m8_host_triple() -> *u8 {
+    *u8 f = popen("clang -dumpmachine 2>/dev/null", "r")
+    if (f == 0 as *u8) { return 0 as *u8 }
+    *u8 buf = alloc(256)
+    i64 n = fread(buf, 1, 255, f)
+    pclose(f)
+    if (n <= 0) { return 0 as *u8 }
+    *u8 e1 = (buf as i64 + n) as *u8
+    *e1 = 0
+    while (n > 0) {
+        *u8 c = (buf as i64 + n - 1) as *u8
+        if (*c == 10 || *c == 13 || *c == 32 || *c == 9) { n = n - 1 } else { break }
+    }
+    *u8 e2 = (buf as i64 + n) as *u8
+    *e2 = 0
+    if (n == 0) { return 0 as *u8 }
+    return buf
+}
+
 fn m8_normalize_target(*u8 t) -> *u8 {
     if (st.str_equal(t, "windows") || st.str_equal(t, "win64") || st.str_equal(t, "windows-x64")) { return str_dup2("x86_64-pc-windows-gnu") }
     if (st.str_equal(t, "windows-msvc")) { return str_dup2("x86_64-pc-windows-msvc") }
@@ -5573,99 +5666,995 @@ fn m8_cmdline_count(*u8 buf, i64 n) -> i64 {
     return c
 }
 
-fn m8_print_help() {
-    println "Qorx compiler (qorxc selfhost)"
-    println ""
-    println "Usage:"
-    println "  qorxc run <file.qrx> [options]   Compile and run a file"
-    println "  qorxc <file.qrx> [options]       Compile a file"
-    println ""
-    println "Options:"
-    println "  -o <name>          Output file name"
-    println "  -s, --strip        Strip symbols from output binary"
-    println "  --release          Optimize output (-O2)"
-    println "  --emit-llvm        Emit LLVM IR only (.ll)"
-    println "  --freestanding     Compile freestanding object (no OS runtime)"
-    println "  --target <triple>  Set target triple"
-    println "  -h, --help         Show this help"
-    println "  -V, --version      Show version"
+
+fn m8e_err(*u8 msg, *u8 help) {
+    diag_write("error: ")
+    diag_write_nl(msg)
+    if (help != 0 as *u8) {
+        diag_write("  = help: ")
+        diag_write_nl(help)
+    }
 }
 
+fn m8e_str_cmp(*u8 a, *u8 b) -> i64 {
+    i64 na = st.str_length(a)
+    i64 nb = st.str_length(b)
+    i64 n = na
+    if (nb < n) { n = nb }
+    i64 i = 0
+    while (i < n) {
+        *u8 pa = (a as i64 + i) as *u8
+        *u8 pb = (b as i64 + i) as *u8
+        u8 ca = *pa
+        u8 cb = *pb
+        if (ca < cb) { return 0 - 1 }
+        if (ca > cb) { return 1 }
+        i = i + 1
+    }
+    if (na < nb) { return 0 - 1 }
+    if (na > nb) { return 1 }
+    return 0
+}
 
-fn main() -> i32 {
-    *u8 inpath = env.get("QORX_SELFHOST_INPUT")
-    *u8 outbin = env.get("QORX_SELFHOST_OUT")
-    bool run_mode = false
-    bool emit_llvm = false
-    bool strip = false
-    bool release = false
-    bool freestanding = false
-    *u8 target = 0 as *u8
+fn m8e_shell_add_char(*u8 b, *i64 len, u8 c) {
+    *u8 p = (b as i64 + *len) as *u8
+    *p = c
+    *len = *len + 1
+    *u8 e = (b as i64 + *len) as *u8
+    *e = 0
+}
 
-    i64 cmdn = 0
-    *u8 cmdbuf = m8_cmdline_read(&cmdn)
-    if (cmdbuf != 0 as *u8) {
-        i64 argc = m8_cmdline_count(cmdbuf, cmdn)
-        i64 ai = 1
-        while (ai < argc) {
-            *u8 arg = m8_cmdline_arg(cmdbuf, cmdn, ai)
-            if (arg == 0 as *u8) { ai = ai + 1; continue }
-            if (st.str_equal(arg, "run")) {
-                if (ai + 1 < argc) {
-                    *u8 next = m8_cmdline_arg(cmdbuf, cmdn, ai + 1)
-                    if (next != 0 as *u8 && !st.str_equal(next, "-o") && !st.str_equal(next, "--target")) {
-                        run_mode = true
-                        ai = ai + 1
-                        *u8 farg = m8_cmdline_arg(cmdbuf, cmdn, ai)
-                        if (farg != 0 as *u8) { inpath = farg }
-                        ai = ai + 1
-                        continue
-                    }
-                }
-                run_mode = true
-                ai = ai + 1
+fn m8e_shell_add(*u8 b, *i64 len, *u8 s) {
+    i64 n = st.str_length(s)
+    i64 i = 0
+    while (i < n) {
+        *u8 sp = (s as i64 + i) as *u8
+        *u8 dp = (b as i64 + *len + i) as *u8
+        *dp = *sp
+        i = i + 1
+    }
+    *len = *len + n
+    *u8 e = (b as i64 + *len) as *u8
+    *e = 0
+}
+
+fn m8e_shell_quote_add(*u8 b, *i64 len, *u8 s) {
+    m8e_shell_add_char(b, len, 39)
+    i64 n = st.str_length(s)
+    i64 i = 0
+    while (i < n) {
+        *u8 p = (s as i64 + i) as *u8
+        u8 c = *p
+        if (c == 39) {
+            m8e_shell_add(b, len, "'\\''")
+        } else {
+            m8e_shell_add_char(b, len, c)
+        }
+        i = i + 1
+    }
+    m8e_shell_add_char(b, len, 39)
+}
+
+fn m8e_shell_exit(i32 rc) -> i32 {
+    if (rc < 0) { return 1 }
+    i64 code = (rc as i64) / 256
+    return code as i32
+}
+
+fn m8e_target_is_windows(*u8 t) -> bool {
+    if (t == 0 as *u8) { return false }
+    if (st.str_equal(t, "win64")) { return true }
+    if (st.contains(t, "windows")) { return true }
+    return false
+}
+
+fn m8e_run_binary(*u8 path, *i64 args, i64 argc) -> i32 {
+    *u8 cmd = alloc(8192)
+    *cmd = 0
+    *i64 clen = alloc(8) as *i64
+    *clen = 0
+    *u8 rpath = path
+    if (!m8_str_has_slash(path)) {
+        rpath = str_cat2("./", path)
+    }
+    m8e_shell_quote_add(cmd, clen, rpath)
+    i64 i = 0
+    while (i < argc) {
+        m8e_shell_add(cmd, clen, " ")
+        *u8 a = args[i] as *u8
+        m8e_shell_quote_add(cmd, clen, a)
+        i = i + 1
+    }
+    i32 rc = system(cmd)
+    return m8e_shell_exit(rc)
+}
+
+// ---- M8e: path and filesystem helpers ----
+
+fn m8e_is_ws(u8 c) -> bool {
+    return c == 32 || c == 9 || c == 10 || c == 13
+}
+
+fn m8e_trim_copy(*u8 s) -> *u8 {
+    i64 n = st.str_length(s)
+    i64 a = 0
+    while (a < n) {
+        *u8 p = (s as i64 + a) as *u8
+        if (!m8e_is_ws(*p)) { break }
+        a = a + 1
+    }
+    i64 b = n
+    while (b > a) {
+        *u8 p = (s as i64 + b - 1) as *u8
+        if (!m8e_is_ws(*p)) { break }
+        b = b - 1
+    }
+    return str_copy_n((s as i64 + a) as *u8, b - a)
+}
+
+fn m8e_getcwd() -> *u8 {
+    *u8 buf = alloc(4096)
+    *u8 r = getcwd(buf, 4096)
+    if (r == 0 as *u8) {
+        *buf = 0
+    }
+    return buf
+}
+
+fn m8e_path_is_dir(*u8 p) -> bool {
+    *u8 d = opendir(p)
+    if (d == 0 as *u8) { return false }
+    closedir(d)
+    return true
+}
+
+fn m8e_dir_is_empty(*u8 p) -> bool {
+    *u8 d = opendir(p)
+    if (d == 0 as *u8) { return false }
+    while (true) {
+        *u8 e = readdir(d)
+        if (e == 0 as *u8) { break }
+        *u8 nm = (e as i64 + 19) as *u8
+        *u8 c0 = nm
+        if (*c0 != 46) { closedir(d); return false }
+        *u8 c1 = (nm as i64 + 1) as *u8
+        if (*c1 == 0) { continue }
+        *u8 c2 = (nm as i64 + 2) as *u8
+        if (*c1 == 46 && *c2 == 0) { continue }
+        closedir(d)
+        return false
+    }
+    closedir(d)
+    return true
+}
+
+fn m8e_path_is_abs(*u8 p) -> bool {
+    if (st.str_length(p) == 0) { return false }
+    *u8 q = p as *u8
+    return *q == 47
+}
+
+fn m8e_path_normalize(*u8 path) -> *u8 {
+    *u8 full = path
+    if (!m8e_path_is_abs(full)) {
+        full = m8_path_join(m8e_getcwd(), path)
+    }
+    i64 n = st.str_length(full)
+    *i64 starts = alloc(8 * 256) as *i64
+    *i64 lens = alloc(8 * 256) as *i64
+    i64 sc = 0
+    i64 i = 0
+    while (i < n) {
+        while (i < n) {
+            *u8 p = (full as i64 + i) as *u8
+            if (*p != 47) { break }
+            i = i + 1
+        }
+        i64 start = i
+        while (i < n) {
+            *u8 p = (full as i64 + i) as *u8
+            if (*p == 47) { break }
+            i = i + 1
+        }
+        i64 len = i - start
+        if (len == 0) { continue }
+        if (len == 1) {
+            *u8 p = (full as i64 + start) as *u8
+            if (*p == 46) { continue }
+        }
+        if (len == 2) {
+            *u8 p0 = (full as i64 + start) as *u8
+            *u8 p1 = (full as i64 + start + 1) as *u8
+            if (*p0 == 46 && *p1 == 46) {
+                if (sc > 0) { sc = sc - 1 }
                 continue
             }
-            if (st.str_equal(arg, "-o")) {
-                if (ai + 1 < argc) { outbin = m8_cmdline_arg(cmdbuf, cmdn, ai + 1); ai = ai + 2; continue }
-                ai = ai + 1
-                continue
-            }
-            if (st.str_equal(arg, "--emit-llvm")) { emit_llvm = true; ai = ai + 1; continue }
-            if (st.str_equal(arg, "-s") || st.str_equal(arg, "--strip")) { strip = true; ai = ai + 1; continue }
-            if (st.str_equal(arg, "--release")) { release = true; ai = ai + 1; continue }
-            if (st.str_equal(arg, "--freestanding")) { freestanding = true; ai = ai + 1; continue }
-            if (st.str_equal(arg, "--target")) {
-                if (ai + 1 < argc) { target = m8_cmdline_arg(cmdbuf, cmdn, ai + 1); ai = ai + 2; continue }
-                ai = ai + 1
-                continue
-            }
-            if (st.str_equal(arg, "-h") || st.str_equal(arg, "--help")) { m8_print_help(); return 0 }
-            if (st.str_equal(arg, "-V") || st.str_equal(arg, "--version")) { println "qorxc 0.0.0-selfhost"; return 0 }
-            if (inpath == 0 as *u8) {
-                // ignore unknown flags but accept first positional as input
-                *u8 c0 = arg as *u8
-                if (*c0 != 45) { inpath = arg }
-            } else {
-                *u8 c0 = arg as *u8
-                if (*c0 != 45) { inpath = arg }
-            }
-            ai = ai + 1
+        }
+        if (sc < 256) {
+            starts[sc] = start
+            lens[sc] = len
+            sc = sc + 1
         }
     }
-
-    // env fallback (backward compat for existing tests)
-    if (inpath == 0 as *u8) { inpath = "examples/hello.qrx" }
-    if (outbin == 0 as *u8) {
-        if (run_mode) { outbin = "/tmp/qorx_selfrun_tmp" }
-        else { outbin = m8_path_strip_ext(inpath) }
+    *u8 out = alloc(n + 2)
+    if (sc == 0) {
+        *out = 47
+        *u8 e0 = (out as i64 + 1) as *u8
+        *e0 = 0
+        return out
     }
+    i64 pos = 0
+    i64 k = 0
+    while (k < sc) {
+        *u8 sl = (out as i64 + pos) as *u8
+        *sl = 47
+        pos = pos + 1
+        i64 st0 = starts[k]
+        i64 ln = lens[k]
+        i64 j = 0
+        while (j < ln) {
+            *u8 sp = (full as i64 + st0 + j) as *u8
+            *u8 dp = (out as i64 + pos + j) as *u8
+            *dp = *sp
+            j = j + 1
+        }
+        pos = pos + ln
+        k = k + 1
+    }
+    *u8 e = (out as i64 + pos) as *u8
+    *e = 0
+    return out
+}
 
+fn m8e_path_basename(*u8 path) -> *u8 {
+    i64 n = st.str_length(path)
+    while (n > 0) {
+        *u8 p = (path as i64 + n - 1) as *u8
+        if (*p != 47) { break }
+        n = n - 1
+    }
+    if (n == 0) { return str_dup2("") }
+    i64 i = n - 1
+    while (i >= 0) {
+        *u8 p = (path as i64 + i) as *u8
+        if (*p == 47) { break }
+        i = i - 1
+    }
+    return str_copy_n((path as i64 + i + 1) as *u8, n - i - 1)
+}
+
+fn m8e_path_segments(*u8 path, *i64 starts, *i64 lens) -> i64 {
+    i64 n = st.str_length(path)
+    i64 sc = 0
+    i64 i = 0
+    while (i < n) {
+        while (i < n) {
+            *u8 p = (path as i64 + i) as *u8
+            if (*p != 47) { break }
+            i = i + 1
+        }
+        i64 start = i
+        while (i < n) {
+            *u8 p = (path as i64 + i) as *u8
+            if (*p == 47) { break }
+            i = i + 1
+        }
+        i64 len = i - start
+        if (len > 0 && sc < 256) {
+            starts[sc] = start
+            lens[sc] = len
+            sc = sc + 1
+        }
+    }
+    return sc
+}
+
+fn m8e_path_relative(*u8 from, *u8 to) -> *u8 {
+    *i64 fs = alloc(8 * 256) as *i64
+    *i64 fl = alloc(8 * 256) as *i64
+    *i64 ts = alloc(8 * 256) as *i64
+    *i64 tl = alloc(8 * 256) as *i64
+    i64 fc = m8e_path_segments(from, fs, fl)
+    i64 tc = m8e_path_segments(to, ts, tl)
+    i64 common = 0
+    while (common < fc && common < tc) {
+        if (fl[common] != tl[common]) { break }
+        *u8 fp = (from as i64 + fs[common]) as *u8
+        *u8 tp = (to as i64 + ts[common]) as *u8
+        if (!st.equals_n(fp, tp, fl[common])) { break }
+        common = common + 1
+    }
+    i64 nf = st.str_length(from)
+    i64 nt = st.str_length(to)
+    *u8 out = alloc(nf + nt + 64)
+    *out = 0
+    *i64 len = alloc(8) as *i64
+    *len = 0
+    i64 i = common
+    while (i < fc) {
+        if (*len > 0) { m8e_shell_add_char(out, len, 47) }
+        m8e_shell_add(out, len, "..")
+        i = i + 1
+    }
+    if (common < tc) {
+        if (*len > 0) { m8e_shell_add_char(out, len, 47) }
+        *u8 tail = (to as i64 + ts[common]) as *u8
+        m8e_shell_add(out, len, tail)
+    }
+    if (*len == 0) {
+        m8e_shell_add(out, len, ".")
+    }
+    return out
+}
+
+fn m8e_write_file(*u8 path, *u8 data, i64 n) -> bool {
+    *u8 f = fopen(path, "wb")
+    if (f == 0 as *u8) { return false }
+    i64 w = fwrite(data, 1, n, f)
+    i32 rc = fclose(f)
+    if (rc != 0) { return false }
+    return w == n
+}
+
+fn m8e_mkdir_p(*u8 path) -> bool {
+    if (st.str_length(path) == 0) { return false }
+    *u8 full = m8e_path_normalize(path)
+    if (m8e_path_is_dir(full)) { return true }
+    *u8 p = str_dup2(full)
+    i64 n = st.str_length(p)
+    i64 i = 1
+    while (i <= n) {
+        bool at_end = i == n
+        bool at_sep = false
+        if (!at_end) {
+            *u8 q = (p as i64 + i) as *u8
+            if (*q == 47) { at_sep = true }
+        }
+        if (at_end || at_sep) {
+            if (i > 1) {
+                *u8 cut = (p as i64 + i) as *u8
+                u8 saved = 0
+                if (!at_end) {
+                    saved = *cut
+                    *cut = 0
+                }
+                if (!m8e_path_is_dir(p)) {
+                    i32 rc = mkdir(p, 511)
+                    if (rc != 0 && !m8e_path_is_dir(p)) {
+                        if (!at_end) { *cut = saved }
+                        return false
+                    }
+                }
+                if (!at_end) { *cut = saved }
+            }
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// ---- M8e: qorx.toml manifest and package plan ----
+
+struct PkgManifest {
+    *u8 name
+    *u8 version
+    *u8 main
+    *i64 dnames
+    *i64 dpaths
+    i64 dcount
+}
+
+struct PkgDep {
+    *u8 name
+    *u8 version
+    *u8 root
+    *u8 manifest
+    *u8 raw_path
+}
+
+struct PkgCtx {
+    *PkgDep deps
+    i64 count
+    i64 cap
+    *i64 stack
+    i64 stack_n
+}
+
+struct PkgPlan {
+    *u8 manifest_path
+    *u8 root
+    *u8 name
+    *u8 version
+    *u8 main
+    *PkgDep deps
+    i64 count
+}
+
+fn m8e_pkg_manifest_init(*PkgManifest m) {
+    m->name = 0 as *u8
+    m->version = str_dup2("0.1.0")
+    m->main = str_dup2("src/main.qrx")
+    m->dnames = alloc(8 * 64) as *i64
+    m->dpaths = alloc(8 * 64) as *i64
+    m->dcount = 0
+}
+
+fn m8e_strip_comment_copy(*u8 line) -> *u8 {
+    i64 n = st.str_length(line)
+    bool in_str = false
+    bool esc = false
+    i64 i = 0
+    while (i < n) {
+        *u8 p = (line as i64 + i) as *u8
+        u8 c = *p
+        if (in_str) {
+            if (esc) { esc = false }
+            else if (c == 92) { esc = true }
+            else if (c == 34) { in_str = false }
+        } else if (c == 34) {
+            in_str = true
+        } else if (c == 35) {
+            return str_copy_n(line, i)
+        }
+        i = i + 1
+    }
+    return str_dup2(line)
+}
+
+fn m8e_strip_quotes(*u8 s) -> *u8 {
+    i64 n = st.str_length(s)
+    if (n >= 2) {
+        *u8 p0 = s as *u8
+        *u8 p1 = (s as i64 + n - 1) as *u8
+        if (*p0 == 34 && *p1 == 34) {
+            return str_copy_n((s as i64 + 1) as *u8, n - 2)
+        }
+    }
+    return s
+}
+
+fn m8e_clean_value(*u8 v) -> *u8 {
+    *u8 t = m8e_trim_copy(v)
+    i64 n = st.str_length(t)
+    if (n == 0) { return t }
+    *u8 p0 = t as *u8
+    if (*p0 == 34) {
+        if (n < 2) {
+            m8e_err("unterminated string in qorx.toml", 0 as *u8)
+            return 0 as *u8
+        }
+        *u8 pl = (t as i64 + n - 1) as *u8
+        if (*pl != 34) {
+            m8e_err("unterminated string in qorx.toml", 0 as *u8)
+            return 0 as *u8
+        }
+        *u8 out = alloc(n + 1)
+        i64 i = 1
+        i64 k = 0
+        while (i < n - 1) {
+            *u8 p = (t as i64 + i) as *u8
+            u8 c = *p
+            if (c == 92) {
+                i = i + 1
+                if (i >= n - 1) {
+                    m8e_err("unterminated escape in qorx.toml string", 0 as *u8)
+                    return 0 as *u8
+                }
+                *u8 pe = (t as i64 + i) as *u8
+                u8 e = *pe
+                if (e == 110) { c = 10 }
+                else if (e == 116) { c = 9 }
+                else if (e == 114) { c = 13 }
+                else { c = e }
+            }
+            *u8 dp = (out as i64 + k) as *u8
+            *dp = c
+            k = k + 1
+            i = i + 1
+        }
+        *u8 endp = (out as i64 + k) as *u8
+        *endp = 0
+        return out
+    }
+    if (*p0 == 123) {
+        m8e_err("expected a scalar value, found inline table", 0 as *u8)
+        return 0 as *u8
+    }
+    return t
+}
+
+fn m8e_parse_inline_path(*u8 v) -> *u8 {
+    *u8 t = m8e_trim_copy(v)
+    i64 n = st.str_length(t)
+    if (n < 2) { return 0 as *u8 }
+    *u8 p0 = t as *u8
+    *u8 pl = (t as i64 + n - 1) as *u8
+    if (*p0 != 123 || *pl != 125) { return 0 as *u8 }
+    i64 i = 1
+    i64 end = n - 1
+    while (i < end) {
+        while (i < end) {
+            *u8 p = (t as i64 + i) as *u8
+            if (*p == 44 || m8e_is_ws(*p)) { i = i + 1 } else { break }
+        }
+        i64 ks = i
+        while (i < end) {
+            *u8 p = (t as i64 + i) as *u8
+            if (*p == 61 || *p == 44) { break }
+            i = i + 1
+        }
+        if (i >= end) { break }
+        *u8 peq = (t as i64 + i) as *u8
+        if (*peq != 61) {
+            i = i + 1
+            continue
+        }
+        *u8 keyraw = str_copy_n((t as i64 + ks) as *u8, i - ks)
+        *u8 key = m8e_trim_copy(keyraw)
+        i = i + 1
+        i64 vs = i
+        while (i < end) {
+            *u8 p = (t as i64 + i) as *u8
+            if (*p == 44) { break }
+            i = i + 1
+        }
+        *u8 valraw = str_copy_n((t as i64 + vs) as *u8, i - vs)
+        if (st.str_equal(m8e_strip_quotes(key), "path")) {
+            return m8e_clean_value(valraw)
+        }
+        i = i + 1
+    }
+    return 0 as *u8
+}
+
+fn m8e_is_pkg_name(*u8 s) -> bool {
+    i64 n = st.str_length(s)
+    if (n == 0) { return false }
+    i64 i = 0
+    while (i < n) {
+        *u8 p = (s as i64 + i) as *u8
+        u8 c = *p
+        bool ok = false
+        if (c >= 65 && c <= 90) { ok = true }
+        if (c >= 97 && c <= 122) { ok = true }
+        if (c >= 48 && c <= 57) { ok = true }
+        if (c == 95 || c == 45) { ok = true }
+        if (!ok) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn m8e_path_like(*u8 s) -> bool {
+    i64 n = st.str_length(s)
+    if (n == 0) { return false }
+    *u8 p0 = s as *u8
+    if (*p0 == 46 || *p0 == 47) { return true }
+    if (st.contains(s, "/")) { return true }
+    if (st.contains(s, "\\")) { return true }
+    return false
+}
+
+fn m8e_manifest_set_dep(*PkgManifest m, *u8 name, *u8 path) {
+    i64 i = 0
+    while (i < m->dcount) {
+        *u8 en = m->dnames[i] as *u8
+        if (st.str_equal(en, name)) {
+            m->dpaths[i] = path as i64
+            return
+        }
+        i = i + 1
+    }
+    if (m->dcount < 64) {
+        m->dnames[m->dcount] = name as i64
+        m->dpaths[m->dcount] = path as i64
+        m->dcount = m->dcount + 1
+    }
+}
+
+fn m8e_manifest_sort_deps(*PkgManifest m) {
+    i64 i = 1
+    while (i < m->dcount) {
+        i64 j = i
+        while (j > 0) {
+            *u8 a = m->dnames[j - 1] as *u8
+            *u8 b = m->dnames[j] as *u8
+            if (m8e_str_cmp(a, b) <= 0) { break }
+            i64 tname = m->dnames[j - 1]
+            m->dnames[j - 1] = m->dnames[j]
+            m->dnames[j] = tname
+            i64 tpath = m->dpaths[j - 1]
+            m->dpaths[j - 1] = m->dpaths[j]
+            m->dpaths[j] = tpath
+            j = j - 1
+        }
+        i = i + 1
+    }
+}
+
+fn m8e_pkg_parse_manifest(*u8 path, *PkgManifest out) -> bool {
+    m8e_pkg_manifest_init(out)
+    i64 n = 0
+    *u8 src = m8_read_file(path, &n)
+    if (src == 0 as *u8) {
+        *u8 msg = str_cat2("cannot read manifest `", path)
+        msg = str_cat2(msg, "`")
+        m8e_err(msg, "run `qorxc init` to create a package manifest")
+        return false
+    }
+    i32 section = 0
+    *u8 dep_table = str_dup2("")
+    i64 pos = 0
+    while (pos <= n) {
+        i64 le = pos
+        while (le < n) {
+            *u8 p = (src as i64 + le) as *u8
+            if (*p == 10) { break }
+            le = le + 1
+        }
+        i64 ll = le - pos
+        if (ll > 0) {
+            *u8 raw = str_copy_n((src as i64 + pos) as *u8, ll)
+            *u8 no_comment = m8e_strip_comment_copy(raw)
+            *u8 line = m8e_trim_copy(no_comment)
+            i64 ln = st.str_length(line)
+            if (ln > 0) {
+                *u8 p0 = line as *u8
+                *u8 pl = (line as i64 + ln - 1) as *u8
+                if (*p0 == 91 && *pl == 93) {
+                    *u8 inner_raw = str_copy_n((line as i64 + 1) as *u8, ln - 2)
+                    *u8 inner = m8e_trim_copy(inner_raw)
+                    if (st.str_equal(inner, "package")) {
+                        section = 1
+                    } else if (st.str_equal(inner, "dependencies")) {
+                        section = 2
+                    } else if (st.starts_with(inner, "dependencies.")) {
+                        section = 3
+                        *u8 dt = m8e_trim_copy(str_sub(inner, 13))
+                        dep_table = m8e_strip_quotes(dt)
+                    } else {
+                        section = 4
+                    }
+                } else {
+                    i64 eq = st.index_of(line, "=")
+                    if (eq < 0) {
+                        *u8 msg = str_cat2(path, ": expected `key = value`")
+                        m8e_err(msg, "use a valid qorx.toml manifest")
+                        return false
+                    }
+                    *u8 key_raw = str_copy_n(line, eq)
+                    *u8 key = m8e_strip_quotes(m8e_trim_copy(key_raw))
+                    *u8 val_raw = m8e_trim_copy(str_sub(line, eq + 1))
+                    if (section == 1) {
+                        if (st.str_equal(key, "name")) {
+                            *u8 nv = m8e_clean_value(val_raw)
+                            if (nv == 0 as *u8) { return false }
+                            if (!m8e_is_pkg_name(nv)) {
+                                *u8 msg = str_cat2(path, ": invalid package name `")
+                                msg = str_cat2(msg, nv)
+                                msg = str_cat2(msg, "`")
+                                m8e_err(msg, "use letters, digits, `_`, or `-`")
+                                return false
+                            }
+                            out->name = nv
+                        } else if (st.str_equal(key, "version")) {
+                            *u8 vv = m8e_clean_value(val_raw)
+                            if (vv == 0 as *u8) { return false }
+                            out->version = vv
+                        } else if (st.str_equal(key, "main") || st.str_equal(key, "entry")) {
+                            *u8 mv = m8e_clean_value(val_raw)
+                            if (mv == 0 as *u8) { return false }
+                            out->main = mv
+                        }
+                    } else if (section == 2) {
+                        *u8 v0 = val_raw as *u8
+                        if (*v0 == 123) {
+                            *u8 dp = m8e_parse_inline_path(val_raw)
+                            if (dp == 0 as *u8) {
+                                *u8 msg = str_cat2(path, ": dependency `")
+                                msg = str_cat2(msg, key)
+                                msg = str_cat2(msg, "` needs a `path` field")
+                                m8e_err(msg, "example: dep = {{ path = \"../dep\" }}")
+                                return false
+                            }
+                            m8e_manifest_set_dep(out, key, dp)
+                        } else {
+                            *u8 vv = m8e_clean_value(val_raw)
+                            if (vv == 0 as *u8) { return false }
+                            if (m8e_path_like(vv)) {
+                                m8e_manifest_set_dep(out, key, vv)
+                            } else {
+                                *u8 msg = str_cat2(path, ": registry dependency `")
+                                msg = str_cat2(msg, key)
+                                msg = str_cat2(msg, "` is not supported")
+                                *u8 h = str_cat2("use a local path dependency: ", key)
+                                h = str_cat2(h, " = {{ path = \"../")
+                                h = str_cat2(h, key)
+                                h = str_cat2(h, "\" }}")
+                                m8e_err(msg, h)
+                                return false
+                            }
+                        }
+                    } else if (section == 3) {
+                        if (st.str_equal(key, "path")) {
+                            *u8 pv = m8e_clean_value(val_raw)
+                            if (pv == 0 as *u8) { return false }
+                            m8e_manifest_set_dep(out, dep_table, pv)
+                        }
+                    }
+                }
+            }
+        }
+        if (le >= n) { break }
+        pos = le + 1
+    }
+    if (out->name == 0 as *u8) {
+        *u8 msg = str_cat2("manifest `", path)
+        msg = str_cat2(msg, "` is missing `[package] name`")
+        m8e_err(msg, "add `[package]` with `name = \"myapp\"`")
+        return false
+    }
+    m8e_manifest_sort_deps(out)
+    return true
+}
+
+fn m8e_pkg_dep_at(*PkgCtx ctx, i64 i) -> *PkgDep {
+    return (ctx->deps as i64 + i * sizeof(PkgDep)) as *PkgDep
+}
+
+fn m8e_pkg_stack_has(*PkgCtx ctx, *u8 path) -> bool {
+    i64 i = 0
+    while (i < ctx->stack_n) {
+        *u8 sp = ctx->stack[i] as *u8
+        if (st.str_equal(sp, path)) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fn m8e_pkg_find_dep(*PkgCtx ctx, *u8 name) -> i64 {
+    i64 i = 0
+    while (i < ctx->count) {
+        *PkgDep d = m8e_pkg_dep_at(ctx, i)
+        if (st.str_equal(d->name, name)) { return i }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn m8e_pkg_collect(*PkgCtx ctx, *u8 parent_root, *u8 parent_manifest, *PkgManifest manifest) -> bool {
+    i64 i = 0
+    while (i < manifest->dcount) {
+        *u8 dep_name = manifest->dnames[i] as *u8
+        *u8 raw_path = manifest->dpaths[i] as *u8
+        *u8 p = m8_path_join(parent_root, raw_path)
+        *u8 mpath = p
+        if (m8e_path_is_dir(p)) {
+            mpath = m8_path_join(p, "qorx.toml")
+        }
+        *u8 norm = m8e_path_normalize(mpath)
+        if (!m8_path_exists(norm)) {
+            *u8 msg = str_cat2("cannot find dependency `", dep_name)
+            msg = str_cat2(msg, "` at `")
+            msg = str_cat2(msg, norm)
+            msg = str_cat2(msg, "`")
+            *u8 help = str_cat2("check the `path` for `", dep_name)
+            help = str_cat2(help, "` in `")
+            help = str_cat2(help, parent_manifest)
+            help = str_cat2(help, "`")
+            m8e_err(msg, help)
+            return false
+        }
+        if (m8e_pkg_stack_has(ctx, norm)) {
+            *u8 msg = str_cat2("dependency cycle detected at `", dep_name)
+            msg = str_cat2(msg, "`")
+            m8e_err(msg, "remove the cyclic path dependency from qorx.toml")
+            return false
+        }
+        *u8 dep_root = m8_path_dirname(norm)
+        i64 prev = m8e_pkg_find_dep(ctx, dep_name)
+        if (prev >= 0) {
+            *PkgDep pd = m8e_pkg_dep_at(ctx, prev)
+            if (!st.str_equal(pd->root, dep_root)) {
+                *u8 msg = str_cat2("dependency `", dep_name)
+                msg = str_cat2(msg, "` resolves to two different paths: `")
+                msg = str_cat2(msg, pd->root)
+                msg = str_cat2(msg, "` and `")
+                msg = str_cat2(msg, dep_root)
+                msg = str_cat2(msg, "`")
+                m8e_err(msg, "use the same package path for a given dependency name")
+                return false
+            }
+            i = i + 1
+            continue
+        }
+        PkgManifest dm
+        if (!m8e_pkg_parse_manifest(norm, &dm)) { return false }
+        if (!st.str_equal(dm.name, dep_name)) {
+            *u8 msg = str_cat2("dependency `", dep_name)
+            msg = str_cat2(msg, "` points to package `")
+            msg = str_cat2(msg, dm.name)
+            msg = str_cat2(msg, "` at `")
+            msg = str_cat2(msg, norm)
+            msg = str_cat2(msg, "`")
+            m8e_err(msg, "rename the dependency key to match the package name or fix its manifest")
+            return false
+        }
+        if (ctx->count >= ctx->cap) {
+            m8e_err("too many package dependencies", 0 as *u8)
+            return false
+        }
+        *PkgDep d = m8e_pkg_dep_at(ctx, ctx->count)
+        d->name = str_dup2(dep_name)
+        d->version = dm.version
+        d->root = dep_root
+        d->manifest = norm
+        d->raw_path = raw_path
+        ctx->count = ctx->count + 1
+        if (ctx->stack_n < 128) {
+            ctx->stack[ctx->stack_n] = norm as i64
+            ctx->stack_n = ctx->stack_n + 1
+        }
+        if (!m8e_pkg_collect(ctx, dep_root, norm, &dm)) { return false }
+        ctx->stack_n = ctx->stack_n - 1
+        i = i + 1
+    }
+    return true
+}
+
+fn m8e_pkg_deps_sort(*PkgCtx ctx) {
+    i64 i = 1
+    while (i < ctx->count) {
+        i64 j = i
+        while (j > 0) {
+            *PkgDep a = m8e_pkg_dep_at(ctx, j - 1)
+            *PkgDep b = m8e_pkg_dep_at(ctx, j)
+            if (m8e_str_cmp(a->name, b->name) <= 0) { break }
+            *u8 tn = a->name
+            a->name = b->name
+            b->name = tn
+            *u8 tv = a->version
+            a->version = b->version
+            b->version = tv
+            *u8 tr = a->root
+            a->root = b->root
+            b->root = tr
+            *u8 tm = a->manifest
+            a->manifest = b->manifest
+            b->manifest = tm
+            *u8 trp = a->raw_path
+            a->raw_path = b->raw_path
+            b->raw_path = trp
+            j = j - 1
+        }
+        i = i + 1
+    }
+}
+
+fn m8e_pkg_resolve_plan(*u8 manifest_arg) -> *PkgPlan {
+    *u8 mpath = manifest_arg
+    if (mpath == 0 as *u8) {
+        mpath = str_dup2("qorx.toml")
+    }
+    if (m8e_path_is_dir(mpath)) {
+        mpath = m8_path_join(mpath, "qorx.toml")
+    }
+    if (!m8_path_exists(mpath)) {
+        *u8 msg = str_cat2("manifest `", mpath)
+        msg = str_cat2(msg, "` not found")
+        m8e_err(msg, "run `qorxc init` in a package directory, or pass `--manifest-path`")
+        return 0 as *PkgPlan
+    }
+    *u8 norm = m8e_path_normalize(mpath)
+    *u8 root = m8_path_dirname(norm)
+    PkgManifest manifest
+    if (!m8e_pkg_parse_manifest(norm, &manifest)) { return 0 as *PkgPlan }
+    PkgCtx ctx
+    ctx.deps = alloc(sizeof(PkgDep) * 128) as *PkgDep
+    ctx.count = 0
+    ctx.cap = 128
+    ctx.stack = alloc(8 * 128) as *i64
+    ctx.stack_n = 1
+    ctx.stack[0] = norm as i64
+    if (!m8e_pkg_collect(&ctx, root, norm, &manifest)) { return 0 as *PkgPlan }
+    m8e_pkg_deps_sort(&ctx)
+    *PkgPlan plan = alloc(sizeof(PkgPlan)) as *PkgPlan
+    plan->manifest_path = norm
+    plan->root = root
+    plan->name = manifest.name
+    plan->version = manifest.version
+    plan->main = manifest.main
+    plan->deps = ctx.deps
+    plan->count = ctx.count
+    return plan
+}
+
+fn m8e_pkg_plan_dep(*PkgPlan plan, i64 i) -> *PkgDep {
+    return (plan->deps as i64 + i * sizeof(PkgDep)) as *PkgDep
+}
+
+fn m8e_pkg_write_lock(*PkgPlan plan) -> bool {
+    *u8 out = alloc(65536)
+    *out = 0
+    *i64 len = alloc(8) as *i64
+    *len = 0
+    m8e_shell_add(out, len, "# Generated by qorxc. Do not edit by hand.\nversion = 1\n\n")
+    m8e_shell_add(out, len, "[[package]]\nname = \"")
+    m8e_shell_add(out, len, plan->name)
+    m8e_shell_add(out, len, "\"\nversion = \"")
+    m8e_shell_add(out, len, plan->version)
+    m8e_shell_add(out, len, "\"\nsource = \"root\"\npath = \".\"\n")
+    i64 i = 0
+    while (i < plan->count) {
+        *PkgDep d = m8e_pkg_plan_dep(plan, i)
+        *u8 rel = m8e_path_relative(plan->root, d->root)
+        m8e_shell_add(out, len, "\n[[package]]\nname = \"")
+        m8e_shell_add(out, len, d->name)
+        m8e_shell_add(out, len, "\"\nversion = \"")
+        m8e_shell_add(out, len, d->version)
+        m8e_shell_add(out, len, "\"\nsource = \"path\"\npath = \"")
+        m8e_shell_add(out, len, rel)
+        m8e_shell_add(out, len, "\"\n")
+        i = i + 1
+    }
+    *u8 lock_path = m8_path_join(plan->root, "qorx.lock")
+    if (m8_path_exists(lock_path)) {
+        i64 oldn = 0
+        *u8 old = m8_read_file(lock_path, &oldn)
+        if (old != 0 as *u8 && st.str_equal(old, out)) { return true }
+    }
+    if (!m8e_write_file(lock_path, out, *len)) {
+        *u8 msg = str_cat2("cannot write `", lock_path)
+        msg = str_cat2(msg, "`")
+        m8e_err(msg, "check write permissions for the package directory")
+        return false
+    }
+    return true
+}
+
+fn m8e_pkg_roots_build(*PkgPlan plan) -> *u8 {
+    *u8 out = alloc(65536)
+    *out = 0
+    *i64 len = alloc(8) as *i64
+    *len = 0
+    *u8 root_src = m8_path_join(plan->root, "src")
+    m8e_shell_add(out, len, plan->name)
+    m8e_shell_add_char(out, len, 9)
+    m8e_shell_add(out, len, root_src)
+    m8e_shell_add_char(out, len, 10)
+    i64 i = 0
+    while (i < plan->count) {
+        *PkgDep d = m8e_pkg_plan_dep(plan, i)
+        *u8 dsrc = m8_path_join(d->root, "src")
+        m8e_shell_add(out, len, d->name)
+        m8e_shell_add_char(out, len, 9)
+        m8e_shell_add(out, len, dsrc)
+        m8e_shell_add_char(out, len, 10)
+        i = i + 1
+    }
+    return out
+}
+
+fn m8e_compile_file(*u8 inpath, *u8 outbin, bool emit_llvm, bool strip, bool release, bool freestanding, *u8 target_in, *u8 pkg_roots_in) -> i32 {
+    *u8 target = target_in
+    if (target == 0 as *u8 && freestanding) {
+        target = str_dup2("i386-unknown-none")
+    }
+    *u8 ntarget = 0 as *u8
+    if (target != 0 as *u8) {
+        ntarget = m8_normalize_target(target)
+    } else {
+        ntarget = m8_host_triple()
+    }
+    *u8 pkg_roots = pkg_roots_in
+    if (pkg_roots == 0 as *u8) {
+        pkg_roots = env.get("QORX_PKG_ROOTS")
+    }
     *u8 merged = alloc(4 * 1024 * 1024)
     *merged = 0
     *u8 seen = alloc(65536)
     *seen = 0
-    M8Loader ld = M8Loader { out: merged, len: 0, cap: 4 * 1024 * 1024, seen: seen, seen_n: 0, seen_cap: 65536, err: 0 }
+    M8Loader ld = M8Loader { out: merged, len: 0, cap: 4 * 1024 * 1024, seen: seen, seen_n: 0, seen_cap: 65536, err: 0, pkg_roots: pkg_roots }
     if (!m8_load_file(&ld, inpath)) { return 1 }
     *u8 src = ld.out
     i64 src_n = ld.len
@@ -5684,7 +6673,10 @@ fn main() -> i32 {
     *u8 fn_path = str_cat2(ll_path, ".fn.tmp")
     *u8 gl = fopen(gl_path, "wb")
     *u8 bd = fopen(bd_path, "wb")
-    if (gl == 0 as *u8 || bd == 0 as *u8) { println "error: cannot create temp files"; return 1 }
+    if (gl == 0 as *u8 || bd == 0 as *u8) {
+        diag_write_nl("error: cannot create temp files")
+        return 1
+    }
 
     emit_s(bd, "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n")
     emit_s(bd, "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n")
@@ -5715,7 +6707,6 @@ fn main() -> i32 {
     }
     emit_globals(src, src_n, gl)
 
-    // pass 2: emit functions
     *u8 locals_buf = alloc(4096)
     *locals_buf = 0
     *u8 ltypes_buf = alloc(8192)
@@ -5758,11 +6749,13 @@ fn main() -> i32 {
     *u8 out = fopen(ll_path, "wb")
     *u8 g1 = fopen(gl_path, "rb")
     *u8 b1 = fopen(bd_path, "rb")
-    if (out == 0 as *u8 || g1 == 0 as *u8 || b1 == 0 as *u8) { println "error: cannot open temp files"; return 1 }
-    if (target != 0 as *u8) {
-        *u8 nt = m8_normalize_target(target)
+    if (out == 0 as *u8 || g1 == 0 as *u8 || b1 == 0 as *u8) {
+        diag_write_nl("error: cannot open temp files")
+        return 1
+    }
+    if (ntarget != 0 as *u8) {
         emit_s(out, "target triple = \"")
-        emit_s(out, nt)
+        emit_s(out, ntarget)
         emit_s(out, "\"\n")
     }
     *u8 buf = alloc(4096)
@@ -5776,81 +6769,536 @@ fn main() -> i32 {
     remove(fn_path)
 
     if (emit_llvm) {
-        println "== OK =="
         return 0
     }
 
-    *u8 cmd = alloc(2048)
-    *u8 pfx = "clang -x ir "
-    i64 ci = 0
-    i64 pn = st.str_length(pfx)
-    while (ci < pn) { *u8 sp = (pfx as i64 + ci) as *u8; *u8 dp = (cmd as i64 + ci) as *u8; *dp = *sp; ci = ci + 1 }
-    i64 j = 0
-    i64 ln = st.str_length(ll_path)
-    while (j < ln) { *u8 sp2 = (ll_path as i64 + j) as *u8; *u8 dp2 = (cmd as i64 + ci) as *u8; *dp2 = *sp2; ci = ci + 1; j = j + 1 }
-    *u8 mid = " -o "
-    j = 0
-    i64 mn2 = st.str_length(mid)
-    while (j < mn2) { *u8 spm = (mid as i64 + j) as *u8; *u8 dpm = (cmd as i64 + ci) as *u8; *dpm = *spm; ci = ci + 1; j = j + 1 }
-    j = 0
-    i64 on = st.str_length(outbin)
-    while (j < on) { *u8 spo = (outbin as i64 + j) as *u8; *u8 dpo = (cmd as i64 + ci) as *u8; *dpo = *spo; ci = ci + 1; j = j + 1 }
-    if (strip) {
-        *u8 sf = " -s"
-        j = 0
-        i64 snf = st.str_length(sf)
-        while (j < snf) { *u8 sps = (sf as i64 + j) as *u8; *u8 dps = (cmd as i64 + ci) as *u8; *dps = *sps; ci = ci + 1; j = j + 1 }
+    *u8 cmd = alloc(8192)
+    *cmd = 0
+    *i64 clen = alloc(8) as *i64
+    *clen = 0
+    m8e_shell_add(cmd, clen, "clang")
+    m8e_shell_add(cmd, clen, " -x ir ")
+    m8e_shell_quote_add(cmd, clen, ll_path)
+    m8e_shell_add(cmd, clen, " -o ")
+    m8e_shell_quote_add(cmd, clen, outbin)
+    if (ntarget != 0 as *u8) {
+        m8e_shell_add(cmd, clen, " -target ")
+        m8e_shell_quote_add(cmd, clen, ntarget)
     }
-    if (release) {
-        *u8 of = " -O2"
-        j = 0
-        i64 snf2 = st.str_length(of)
-        while (j < snf2) { *u8 spo2 = (of as i64 + j) as *u8; *u8 dpo2 = (cmd as i64 + ci) as *u8; *dpo2 = *spo2; ci = ci + 1; j = j + 1 }
+    if (release && !freestanding) {
+        m8e_shell_add(cmd, clen, " -O2")
     }
     if (freestanding) {
-        *u8 ff = " -ffreestanding -nostdlib -c"
-        j = 0
-        i64 snff = st.str_length(ff)
-        while (j < snff) { *u8 spf = (ff as i64 + j) as *u8; *u8 dpf = (cmd as i64 + ci) as *u8; *dpf = *spf; ci = ci + 1; j = j + 1 }
+        m8e_shell_add(cmd, clen, " -c -ffreestanding -nostdlib")
     }
-    if (target != 0 as *u8) {
-        *u8 tf = " -target "
-        j = 0
-        i64 snt = st.str_length(tf)
-        while (j < snt) { *u8 spt = (tf as i64 + j) as *u8; *u8 dpt = (cmd as i64 + ci) as *u8; *dpt = *spt; ci = ci + 1; j = j + 1 }
-        *u8 nt = m8_normalize_target(target)
-        j = 0
-        i64 snt2 = st.str_length(nt)
-        while (j < snt2) { *u8 spt2 = (nt as i64 + j) as *u8; *u8 dpt2 = (cmd as i64 + ci) as *u8; *dpt2 = *spt2; ci = ci + 1; j = j + 1 }
+    if (strip && !freestanding) {
+        m8e_shell_add(cmd, clen, " -s")
     }
-    *u8 endcmd = (cmd as i64 + ci) as *u8
-    *endcmd = 0
-    print "cmd: "
-    println cmd
     i32 rc = system(cmd)
-    if (rc != 0) { println "error: clang failed"; return 1 }
-
-    if (run_mode) {
-        *u8 rcmd = alloc(2048)
-        i64 ri = 0
-        bool has_slash = false
-        i64 ron = st.str_length(outbin)
-        i64 ck = 0
-        while (ck < ron) { *u8 cp = (outbin as i64 + ck) as *u8; if (*cp == 47) { has_slash = true }; ck = ck + 1 }
-        if (!has_slash) {
-            *u8 pfxr = "./"
-            *u8 sr0 = pfxr as *u8; *u8 dr0 = (rcmd as i64 + ri) as *u8; *dr0 = *sr0; ri = ri + 1
-            *u8 sr1 = (pfxr as i64 + 1) as *u8; *u8 dr1 = (rcmd as i64 + ri) as *u8; *dr1 = *sr1; ri = ri + 1
+    if (rc != 0) {
+        if (m8e_target_is_windows(target) && !freestanding) {
+            m8e_err("clang failed while linking a Windows target", "install mingw-w64 for GNU Windows targets, use --emit-llvm to inspect IR, or use --freestanding for an object file")
+        } else {
+            m8e_err("clang failed", "check clang and linker toolchain availability")
         }
-        i64 rj = 0
-        while (rj < ron) { *u8 sr = (outbin as i64 + rj) as *u8; *u8 dr = (rcmd as i64 + ri) as *u8; *dr = *sr; ri = ri + 1; rj = rj + 1 }
-        *u8 er = (rcmd as i64 + ri) as *u8
-        *er = 0
-        i32 rrc = system(rcmd)
-        if (rrc != 0) { return 1 }
-        return 0
+        return 1
     }
-
-    println "== OK =="
     return 0
+}
+
+// ---- M8e: package commands ----
+
+fn m8e_sanitize_name(*u8 s) -> *u8 {
+    i64 n = st.str_length(s)
+    *u8 out = alloc(n + 1)
+    i64 k = 0
+    i64 i = 0
+    while (i < n) {
+        *u8 p = (s as i64 + i) as *u8
+        u8 c = *p
+        bool ok = false
+        if (c >= 65 && c <= 90) { ok = true }
+        if (c >= 97 && c <= 122) { ok = true }
+        if (c >= 48 && c <= 57) { ok = true }
+        if (c == 95 || c == 45) { ok = true }
+        if (ok) {
+            *u8 dp = (out as i64 + k) as *u8
+            *dp = c
+            k = k + 1
+        } else if (c == 32) {
+            *u8 dp = (out as i64 + k) as *u8
+            *dp = 45
+            k = k + 1
+        }
+        i = i + 1
+    }
+    if (k == 0) {
+        *out = 97
+        k = 1
+    }
+    *u8 e = (out as i64 + k) as *u8
+    *e = 0
+    return out
+}
+
+fn m8e_pkg_init_at(*u8 dir) -> bool {
+    if (st.str_length(dir) == 0) { dir = "." }
+    *u8 manifest = m8_path_join(dir, "qorx.toml")
+    if (m8_path_exists(manifest)) {
+        *u8 msg = str_cat2("`", manifest)
+        msg = str_cat2(msg, "` already exists")
+        m8e_err(msg, "edit the existing package manifest instead")
+        return false
+    }
+    *u8 norm = m8e_path_normalize(dir)
+    *u8 name = m8e_sanitize_name(m8e_path_basename(norm))
+    *u8 src_dir = m8_path_join(dir, "src")
+    if (!m8e_mkdir_p(src_dir)) {
+        *u8 msg = str_cat2("cannot create `", src_dir)
+        msg = str_cat2(msg, "`")
+        m8e_err(msg, "check write permissions for the package directory")
+        return false
+    }
+    *u8 toml = alloc(4096)
+    *toml = 0
+    *i64 tl = alloc(8) as *i64
+    *tl = 0
+    m8e_shell_add(toml, tl, "[package]\nname = \"")
+    m8e_shell_add(toml, tl, name)
+    m8e_shell_add(toml, tl, "\"\nversion = \"0.1.0\"\nmain = \"src/main.qrx\"\n\n[dependencies]\n")
+    if (!m8e_write_file(manifest, toml, *tl)) {
+        *u8 msg = str_cat2("cannot write `", manifest)
+        msg = str_cat2(msg, "`")
+        m8e_err(msg, "check write permissions for the package directory")
+        return false
+    }
+    *u8 main_qrx = m8_path_join(src_dir, "main.qrx")
+    *u8 mb = alloc(8192)
+    *mb = 0
+    *i64 ml = alloc(8) as *i64
+    *ml = 0
+    m8e_shell_add(mb, ml, "fn main() -> i32 ")
+    m8e_shell_add_char(mb, ml, 123)
+    m8e_shell_add(mb, ml, "\n    println \"Hello from ")
+    m8e_shell_add(mb, ml, name)
+    m8e_shell_add(mb, ml, "!\"\n    return 0\n")
+    m8e_shell_add_char(mb, ml, 125)
+    m8e_shell_add_char(mb, ml, 10)
+    if (!m8e_write_file(main_qrx, mb, *ml)) {
+        *u8 msg = str_cat2("cannot write `", main_qrx)
+        msg = str_cat2(msg, "`")
+        m8e_err(msg, "check write permissions for the package directory")
+        return false
+    }
+    *u8 gitignore = m8_path_join(dir, ".gitignore")
+    if (!m8_path_exists(gitignore)) {
+        m8e_write_file(gitignore, "build/\n", 7)
+    }
+    print "created package `"
+    print name
+    print "` in "
+    println dir
+    return true
+}
+
+fn m8e_pkg_cmd_new(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
+    if (argc != start + 1) {
+        m8e_err("`qorxc new` expects a directory name", "usage: qorxc new <name>")
+        return 1
+    }
+    *u8 dir = m8_cmdline_arg(buf, bn, start)
+    if (dir == 0 as *u8) {
+        m8e_err("`qorxc new` expects a directory name", "usage: qorxc new <name>")
+        return 1
+    }
+    *u8 p0 = dir as *u8
+    if (*p0 == 45) {
+        m8e_err("`qorxc new` expects a directory name", "usage: qorxc new <name>")
+        return 1
+    }
+    if (m8_path_exists(dir)) {
+        if (!m8e_path_is_dir(dir) || !m8e_dir_is_empty(dir)) {
+            *u8 msg = str_cat2("directory `", dir)
+            msg = str_cat2(msg, "` already exists and is not empty")
+            m8e_err(msg, "choose a new directory name or use `qorxc init` inside an existing package")
+            return 1
+        }
+    }
+    if (!m8e_mkdir_p(dir)) {
+        *u8 msg = str_cat2("cannot create `", dir)
+        msg = str_cat2(msg, "`")
+        m8e_err(msg, "check write permissions for the target directory")
+        return 1
+    }
+    if (!m8e_pkg_init_at(dir)) { return 1 }
+    return 0
+}
+
+fn m8e_pkg_cmd_init(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
+    if (argc > start + 1) {
+        m8e_err("`qorxc init` expects at most one directory", "usage: qorxc init [dir]")
+        return 1
+    }
+    *u8 dir = str_dup2(".")
+    if (argc == start + 1) {
+        dir = m8_cmdline_arg(buf, bn, start)
+        if (dir == 0 as *u8) { dir = str_dup2(".") }
+        *u8 p0 = dir as *u8
+        if (*p0 == 45) {
+            m8e_err("`qorxc init` expects at most one directory", "usage: qorxc init [dir]")
+            return 1
+        }
+    }
+    if (!m8e_pkg_init_at(dir)) { return 1 }
+    return 0
+}
+
+fn m8e_pkg_build_core(*u8 manifest_arg, bool release, bool strip, *u8 target, bool announce) -> *u8 {
+    *PkgPlan plan = m8e_pkg_resolve_plan(manifest_arg)
+    if (plan == 0 as *PkgPlan) { return 0 as *u8 }
+    if (!m8e_pkg_write_lock(plan)) { return 0 as *u8 }
+    *u8 entry = m8_path_join(plan->root, plan->main)
+    if (!m8_path_exists(entry)) {
+        *u8 msg = str_cat2("package entry `", entry)
+        msg = str_cat2(msg, "` not found")
+        *u8 help = str_cat2("create it, or set `main` in `", plan->manifest_path)
+        help = str_cat2(help, "`")
+        m8e_err(msg, help)
+        return 0 as *u8
+    }
+    *u8 build_dir = m8_path_join(plan->root, "build")
+    if (!m8e_mkdir_p(build_dir)) {
+        *u8 msg = str_cat2("cannot create `", build_dir)
+        msg = str_cat2(msg, "`")
+        m8e_err(msg, "check write permissions for the package directory")
+        return 0 as *u8
+    }
+    *u8 out = m8_path_join(build_dir, plan->name)
+    if (m8e_target_is_windows(target)) {
+        out = str_cat2(out, ".exe")
+    }
+    *u8 roots = m8e_pkg_roots_build(plan)
+    i32 rc = m8e_compile_file(entry, out, false, strip, release, false, target, roots)
+    if (rc != 0) { return 0 as *u8 }
+    if (announce) {
+        print "built "
+        print plan->name
+        print " -> "
+        println out
+    }
+    return out
+}
+
+fn m8e_pkg_cmd_build(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
+    bool release = false
+    bool strip = false
+    *u8 target = 0 as *u8
+    *u8 manifest = 0 as *u8
+    i64 i = start
+    while (i < argc) {
+        *u8 a = m8_cmdline_arg(buf, bn, i)
+        if (a == 0 as *u8) { i = i + 1; continue }
+        if (st.str_equal(a, "-h") || st.str_equal(a, "--help")) {
+            println "usage: qorxc build [--release] [--strip] [--target <triple>] [--manifest-path <file>]"
+            return 0
+        } else if (st.str_equal(a, "--release")) {
+            release = true
+        } else if (st.str_equal(a, "-s") || st.str_equal(a, "--strip")) {
+            strip = true
+        } else if (st.str_equal(a, "--manifest-path")) {
+            if (i + 1 >= argc) {
+                m8e_err("missing value for `--manifest-path`", "usage: qorxc build [--release] [--strip] [--target <triple>] [--manifest-path <file>]")
+                return 1
+            }
+            i = i + 1
+            manifest = m8_cmdline_arg(buf, bn, i)
+        } else if (st.str_equal(a, "--target")) {
+            if (i + 1 >= argc) {
+                m8e_err("missing value for `--target`", "usage: qorxc build [--release] [--strip] [--target <triple>] [--manifest-path <file>]")
+                return 1
+            }
+            i = i + 1
+            target = m8_cmdline_arg(buf, bn, i)
+        } else {
+            *u8 msg = str_cat2("unknown package build option `", a)
+            msg = str_cat2(msg, "`")
+            m8e_err(msg, "usage: qorxc build [--release] [--strip] [--target <triple>] [--manifest-path <file>]")
+            return 1
+        }
+        i = i + 1
+    }
+    *u8 out = m8e_pkg_build_core(manifest, release, strip, target, true)
+    if (out == 0 as *u8) { return 1 }
+    return 0
+}
+
+fn m8e_pkg_cmd_run(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
+    bool release = false
+    bool strip = false
+    *u8 target = 0 as *u8
+    *u8 manifest = 0 as *u8
+    *i64 pargs = alloc(8 * 256) as *i64
+    i64 pn = 0
+    bool pass = false
+    i64 i = start
+    while (i < argc) {
+        *u8 a = m8_cmdline_arg(buf, bn, i)
+        if (a == 0 as *u8) { i = i + 1; continue }
+        if (pass) {
+            if (pn < 256) { pargs[pn] = a as i64; pn = pn + 1 }
+            i = i + 1
+            continue
+        }
+        if (st.str_equal(a, "--")) {
+            pass = true
+        } else if (st.str_equal(a, "-h") || st.str_equal(a, "--help")) {
+            println "usage: qorxc run [--release] [--manifest-path <file>] [--target <triple>] [-- <program args...>]"
+            return 0
+        } else if (st.str_equal(a, "--release")) {
+            release = true
+        } else if (st.str_equal(a, "-s") || st.str_equal(a, "--strip")) {
+            strip = true
+        } else if (st.str_equal(a, "--manifest-path")) {
+            if (i + 1 >= argc) {
+                m8e_err("missing value for `--manifest-path`", "usage: qorxc run [--release] [--manifest-path <file>] [--target <triple>] [-- <program args...>]")
+                return 1
+            }
+            i = i + 1
+            manifest = m8_cmdline_arg(buf, bn, i)
+        } else if (st.str_equal(a, "--target")) {
+            if (i + 1 >= argc) {
+                m8e_err("missing value for `--target`", "usage: qorxc run [--release] [--manifest-path <file>] [--target <triple>] [-- <program args...>]")
+                return 1
+            }
+            i = i + 1
+            target = m8_cmdline_arg(buf, bn, i)
+        } else {
+            if (pn < 256) { pargs[pn] = a as i64; pn = pn + 1 }
+        }
+        i = i + 1
+    }
+    *u8 out = m8e_pkg_build_core(manifest, release, strip, target, false)
+    if (out == 0 as *u8) { return 1 }
+    if (!m8_path_exists(out)) {
+        *u8 msg = str_cat2("built binary `", out)
+        msg = str_cat2(msg, "` not found")
+        m8e_err(msg, 0 as *u8)
+        return 1
+    }
+    return m8e_run_binary(out, pargs, pn)
+}
+
+fn m8_print_help() {
+    println "Qorx compiler (qorxc)"
+    println ""
+    println "Usage:"
+    println "  qorxc run <file.qrx> [options]   Compile and run a file"
+    println "  qorxc <file.qrx> [options]       Compile a file"
+    println "  qorxc run [options]              Build and run the current package"
+    println "  qorxc build [options]            Build the current package"
+    println "  qorxc new <dir>                  Create a new package"
+    println "  qorxc init [dir]                 Initialize a package"
+    println "  qorxc std <command>              Manage the standard library"
+    println ""
+    println "Options:"
+    println "  -o <name>          Output file name"
+    println "  -s, --strip        Strip symbols from output binary"
+    println "  --release          Optimize output (-O2)"
+    println "  --emit-llvm        Emit LLVM IR only (.ll)"
+    println "  --freestanding     Compile freestanding object (no OS runtime)"
+    println "  --target <triple>  Set target triple"
+    println "  -h, --help         Show this help"
+    println "  -V, --version      Show version"
+}
+
+fn m8_print_help_err() {
+    diag_write_nl("Qorx compiler (qorxc)")
+    diag_write_nl("")
+    diag_write_nl("Usage:")
+    diag_write_nl("  qorxc run <file.qrx> [options]   Compile and run a file")
+    diag_write_nl("  qorxc <file.qrx> [options]       Compile a file")
+    diag_write_nl("  qorxc run [options]              Build and run the current package")
+    diag_write_nl("  qorxc build [options]            Build the current package")
+    diag_write_nl("  qorxc new <dir>                  Create a new package")
+    diag_write_nl("  qorxc init [dir]                 Initialize a package")
+    diag_write_nl("  qorxc std <command>              Manage the standard library")
+    diag_write_nl("")
+    diag_write_nl("Options:")
+    diag_write_nl("  -o <name>          Output file name")
+    diag_write_nl("  -s, --strip        Strip symbols from output binary")
+    diag_write_nl("  --release          Optimize output (-O2)")
+    diag_write_nl("  --emit-llvm        Emit LLVM IR only (.ll)")
+    diag_write_nl("  --freestanding     Compile freestanding object (no OS runtime)")
+    diag_write_nl("  --target <triple>  Set target triple")
+    diag_write_nl("  -h, --help         Show this help")
+    diag_write_nl("  -V, --version      Show version")
+}
+
+fn m8e_direct_main(*u8 buf, i64 bn, i64 argc, i64 start, bool run_mode) -> i32 {
+    *u8 inpath = 0 as *u8
+    *u8 outbin = 0 as *u8
+    *u8 target = 0 as *u8
+    bool emit_llvm = false
+    bool strip = false
+    bool release = false
+    bool freestanding = false
+    i64 i = start
+    while (i < argc) {
+        *u8 a = m8_cmdline_arg(buf, bn, i)
+        if (a == 0 as *u8) { i = i + 1; continue }
+        if (st.str_equal(a, "-h") || st.str_equal(a, "--help")) {
+            m8_print_help()
+            return 0
+        } else if (st.str_equal(a, "-V") || st.str_equal(a, "--version")) {
+            println "qorxc 0.2.0"
+            return 0
+        } else if (st.str_equal(a, "-o")) {
+            if (i + 1 >= argc) {
+                m8e_err("missing value for `-o`", "usage: qorxc <file.qrx> [options]")
+                return 1
+            }
+            i = i + 1
+            outbin = m8_cmdline_arg(buf, bn, i)
+        } else if (st.str_equal(a, "--target")) {
+            if (i + 1 >= argc) {
+                m8e_err("missing value for `--target`", "usage: qorxc <file.qrx> [options]")
+                return 1
+            }
+            i = i + 1
+            target = m8_cmdline_arg(buf, bn, i)
+        } else if (st.str_equal(a, "--emit-llvm")) {
+            emit_llvm = true
+        } else if (st.str_equal(a, "--freestanding")) {
+            freestanding = true
+        } else if (st.str_equal(a, "--release")) {
+            release = true
+        } else if (st.str_equal(a, "-s") || st.str_equal(a, "--strip") || st.str_equal(a, "--stripped")) {
+            strip = true
+        } else {
+            *u8 p0 = a as *u8
+            if (*p0 == 45) {
+                *u8 msg = str_cat2("unknown option: ", a)
+                m8e_err(msg, "usage: qorxc <file.qrx> [options]")
+                return 1
+            }
+            if (inpath != 0 as *u8) {
+                *u8 msg = str_cat2("unexpected argument: ", a)
+                m8e_err(msg, "usage: qorxc <file.qrx> [options]")
+                return 1
+            }
+            inpath = a
+        }
+        i = i + 1
+    }
+    if (inpath == 0 as *u8) {
+        inpath = env.get("QORX_SELFHOST_INPUT")
+    }
+    if (outbin == 0 as *u8) {
+        outbin = env.get("QORX_SELFHOST_OUT")
+    }
+    if (inpath == 0 as *u8) {
+        m8e_err("missing input file", "run `qorxc --help` for usage")
+        return 1
+    }
+    if (!m8_str_ends(inpath, ".qrx")) {
+        *u8 msg = str_cat2("expected a .qrx source file, got: ", inpath)
+        m8e_err(msg, "usage: qorxc <file.qrx> [options]")
+        return 1
+    }
+    if (freestanding && target == 0 as *u8) {
+        target = str_dup2("i386-unknown-none")
+    }
+    if (outbin == 0 as *u8) {
+        *u8 base = m8_path_strip_ext(inpath)
+        if (freestanding) {
+            outbin = str_cat2(base, ".o")
+        } else if (m8e_target_is_windows(target)) {
+            outbin = str_cat2(base, ".exe")
+        } else {
+            outbin = base
+        }
+    }
+    if (run_mode && freestanding) {
+        m8e_err("cannot run freestanding output", "remove --freestanding or compile with -o")
+        return 1
+    }
+    i32 rc = m8e_compile_file(inpath, outbin, emit_llvm, strip, release, freestanding, target, 0 as *u8)
+    if (rc != 0) { return rc }
+    if (run_mode && !emit_llvm) {
+        return m8e_run_binary(outbin, 0 as *i64, 0)
+    }
+    return 0
+}
+
+fn main() -> i32 {
+    i64 cmdn = 0
+    *u8 cmdbuf = m8_cmdline_read(&cmdn)
+    i64 argc = 0
+    if (cmdbuf != 0 as *u8) {
+        argc = m8_cmdline_count(cmdbuf, cmdn)
+    }
+    if (argc <= 1 && env.get("QORX_SELFHOST_INPUT") == 0 as *u8) {
+        m8_print_help_err()
+        return 1
+    }
+    if (argc >= 2) {
+        *u8 a1 = m8_cmdline_arg(cmdbuf, cmdn, 1)
+        if (a1 != 0 as *u8) {
+            if (st.str_equal(a1, "new")) {
+                return m8e_pkg_cmd_new(cmdbuf, cmdn, argc, 2)
+            }
+            if (st.str_equal(a1, "init")) {
+                return m8e_pkg_cmd_init(cmdbuf, cmdn, argc, 2)
+            }
+            if (st.str_equal(a1, "build")) {
+                return m8e_pkg_cmd_build(cmdbuf, cmdn, argc, 2)
+            }
+            if (st.str_equal(a1, "std")) {
+                m8e_err("std commands are not implemented yet", "planned for M8e-E3")
+                return 1
+            }
+            if (st.str_equal(a1, "run")) {
+                *u8 first = 0 as *u8
+                if (argc > 2) { first = m8_cmdline_arg(cmdbuf, cmdn, 2) }
+                bool rest_empty = argc <= 2
+                bool is_help = false
+                if (first != 0 as *u8) {
+                    if (st.str_equal(first, "-h") || st.str_equal(first, "--help")) { is_help = true }
+                }
+                bool has_manifest = m8_path_exists("qorx.toml")
+                bool has_qrx = false
+                bool has_manifest_path = false
+                i64 ri = 2
+                while (ri < argc) {
+                    *u8 ra = m8_cmdline_arg(cmdbuf, cmdn, ri)
+                    if (ra == 0 as *u8) { ri = ri + 1; continue }
+                    if (st.str_equal(ra, "--")) { break }
+                    if (st.str_equal(ra, "-o") || st.str_equal(ra, "--target") || st.str_equal(ra, "--manifest-path")) {
+                        if (st.str_equal(ra, "--manifest-path")) { has_manifest_path = true }
+                        ri = ri + 2
+                        continue
+                    }
+                    if (m8_str_ends(ra, ".qrx")) { has_qrx = true }
+                    ri = ri + 1
+                }
+                bool first_pkg = false
+                if (first != 0 as *u8) {
+                    if (st.str_equal(first, "--release") || st.str_equal(first, "--manifest-path") || st.str_equal(first, "--target") || st.str_equal(first, "-s") || st.str_equal(first, "--strip")) {
+                        first_pkg = true
+                    }
+                }
+                bool pkg_mode = false
+                if (!is_help && !has_qrx) {
+                    if (rest_empty || has_manifest || has_manifest_path || first_pkg) {
+                        pkg_mode = true
+                    }
+                }
+                if (pkg_mode) {
+                    return m8e_pkg_cmd_run(cmdbuf, cmdn, argc, 2)
+                }
+                return m8e_direct_main(cmdbuf, cmdn, argc, 2, true)
+            }
+        }
+    }
+    return m8e_direct_main(cmdbuf, cmdn, argc, 1, false)
 }

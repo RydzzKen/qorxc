@@ -56,7 +56,7 @@ M4 includes local module loading (`#using "./file.qrx"`), namespace/alias module
 | M8d3 | Self-hosted frontend prototype | Lexer + parser written in Qorx can parse a compiler subset and emit diagnostics/AST dumps | `[x]` |
 | M8d4 | Self-hosted codegen/driver bootstrap | Qorx-written compiler subset can emit LLVM IR and drive clang for simple programs | `[x]` bootstrap |
 | M8d5 | Full self-host | Qorx-written compiler can build the current compiler and pass the test suite | `[x]` bootstrap (A-F5 done) |
-| M8e | Self-host compiler drop-in and global install | Self-hosted compiler reaches CLI/workflow parity for applicable `qorxc` use cases, can compile/run Qorx projects from any directory, and is installable as a global default compiler | `[ ]` |
+| M8e | Self-host compiler drop-in and global install (split E1-E4) | Self-hosted compiler reaches CLI/workflow parity for applicable `qorxc` use cases, can compile/run Qorx projects from any directory, and is installable as a global default compiler | `[~]` bootstrap (E1-E2 done) |
 
 M6 bootstrap ships `std/net.qrx`, `std/alloc.qrx`, `std/core/simd.qrx`, and `std/process.qrx` with examples. APIs may become method-based/lower-level later.
 
@@ -108,6 +108,14 @@ M8d (self-hosting) is split into stages:
   - M8d5-F5: stabilization/fixed-point: full `tests/run.sh` passes, and self-build fixed point is verified (gen1 -> gen2 -> gen3, with gen3 compiling a smoke program).
   - M8d5-F is split into F1-F5: core language/codegen parity, error/diagnostics parity, modules/FFI/runtime/target parity, generics/CLI parity, and full self-host test-suite stabilization/fixed-point.
   - This is a large milestone; B-E are bootstrap/capability work, F1-F5 are the full self-host parity and stabilization loop.
+- M8e split (self-host compiler drop-in and global install):
+  - [x] **M8e-E1**: CLI/driver parity in the selfhost compiler (option validation, command dispatch, help/version, output defaults and extension checks, exit-code and direct file compile/run behavior, env fallback).
+  - [x] **M8e-E2**: package manager in Qorx (minimal `qorx.toml` parser, transitive path dependencies, cycle/duplicate-path checks, deterministic `qorx.lock`, `new`/`init`/`build`/`run`, `--manifest-path` from any directory, package-root module resolution via `QORX_PKG_ROOTS`).
+  - [ ] **M8e-E3**: std resolution/tooling parity (`std list/install/which/paths`, `QORX_STD_PATH`, search from any cwd and bundled layout).
+  - [ ] **M8e-E4**: global install/drop-in packaging.
+- M8e notes:
+  - E1: `selfhost/src/compiler.qrx` now reads `/proc/self/cmdline` and validates options like `qorxc` (`--help`, `--version`, `-o`, `--target`, `--freestanding`, `--emit-llvm`, `--release`, `--strip`), reports missing/unknown options and wrong file extensions on stderr with nonzero exits, derives host target triples from `clang -dumpmachine`, preserves `QORX_SELFHOST_INPUT`/`QORX_SELFHOST_OUT` fallback for existing tests, propagates program exit codes, and chooses default outputs (`.o` freestanding, `.exe` Windows, base name otherwise).
+  - E2: the selfhost compiler now implements the package manager in Qorx: `qorxc new/init/build/run`, inline-table and `[dependencies.<name>]` path manifests, transitive path dependency plans, dependency name/path/cycle validation, lockfile writing, package builds to `build/<name>`, `--release`/`--strip`/`--target`/`--manifest-path`, argument passthrough after `--`, and `<package>`/`<package/module>` resolution from `QORX_PKG_ROOTS`.
 
 ## Phase 4 — Memory safety and ownership (planned)
 
@@ -138,6 +146,23 @@ Optional opt-in hardening for distributed binaries, independent of the language 
 | H3 | Control-flow and instruction obfuscation: `--obf-flow` (flattening and bogus branches) and `--obf-sub` (MBA arithmetic/logic substitution) implemented as IR passes | Correctness suite passes with `--obf-flow` and `--obf-sub`; output remains semantically equivalent | `[ ]` |
 
 `--obfuscate` enables full obfuscation (paths + strings + flow + sub) and implies `-s/--strip`. It may land incrementally as H1–H3 become available and remains opt-in.
+
+## Phase 6 — Toolchain independence (planned, optional)
+
+Optional path to stop requiring the external `clang` executable while keeping **LLVM as the backend** and **Qorx as the frontend**. `clang` is currently only the driver that turns LLVM IR into an object and links it; the compiler already emits LLVM IR text. M11 does not introduce a custom backend or change the frontend architecture.
+
+| Milestone | Content | Done when | Status |
+| --- | --- | --- | --- |
+| M11 | LLVM toolchain driver without `clang`: replace the `clang` invocation with `llc` (`-filetype=obj`) plus `ld.lld` or the system linker, with target-triple forwarding, hosted/freestanding link paths, tool detection/fallback, and selfhost parity | `qorxc` and the selfhost compiler can build and run Qorx programs with `clang` absent from `PATH` while still emitting LLVM IR; tests cover the `llc` + linker pipeline and the fixed-point self-build remains stable | `[ ]` optional |
+
+M11 split (all optional):
+- **M11a**: object emission via `llc -filetype=obj`, forwarding `--target`/triple and `--release` optimization settings; validate `.ll -> .o` output against the current `clang` path.
+- **M11b**: linking via `ld.lld` or the system linker: freestanding first, then hosted Linux/Termux with correct CRT/libc paths; Windows hosted linking via `lld-link`/mingw-w64 when available.
+- **M11c**: driver detection and diagnostics: locate LLVM tools via `PATH` or `QORX_LLVM_TOOLS`, choose `llc` + linker when available, optionally fall back to `clang`, and report actionable errors when tools are missing.
+- **M11d**: selfhost compiler parity for the `llc` + linker driver, plus tests that hide `clang` from `PATH` and verify normal and freestanding builds.
+- **M11e** (separate, larger option): embed LLVM through its C API/libraries for a single-binary `qorxc` with no external LLVM tools; this changes the current PRD choice of text `.ll` without linking LLVM.
+
+M11 depends on M8e being usable as the default compiler, but is independent of M9/M10 language work and can be scheduled alongside or after Phase 4. M11a–M11d preserve the current LLVM IR text pipeline; only M11e changes the compiler's dependency model.
 
 ## Related documents
 

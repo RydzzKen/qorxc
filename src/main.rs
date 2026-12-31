@@ -589,9 +589,35 @@ fn main() {
             let rest = &args[1..];
             let first = rest.first().map(|s| s.as_str());
             let is_help = matches!(first, Some("-h") | Some("--help"));
-            let is_qrx = first.map_or(false, |f| f.ends_with(".qrx"));
             let has_manifest = PathBuf::from("qorx.toml").exists();
-            if !is_help && !is_qrx && (rest.is_empty() || has_manifest || first == Some("--release")) {
+            let mut has_qrx = false;
+            let mut has_manifest_path = false;
+            let mut i = 0usize;
+            while i < rest.len() {
+                let a = rest[i].as_str();
+                if a == "--" {
+                    break;
+                }
+                if matches!(a, "-o" | "--target" | "--manifest-path") {
+                    if a == "--manifest-path" {
+                        has_manifest_path = true;
+                    }
+                    i += 2;
+                    continue;
+                }
+                if a.ends_with(".qrx") {
+                    has_qrx = true;
+                }
+                i += 1;
+            }
+            let first_pkg = matches!(
+                first,
+                Some("--release") | Some("--manifest-path") | Some("--target") | Some("--strip") | Some("-s")
+            );
+            if !is_help
+                && !has_qrx
+                && (rest.is_empty() || has_manifest || has_manifest_path || first_pkg)
+            {
                 let r = rest.to_vec();
                 pkg::cmd_run(&r);
                 return;

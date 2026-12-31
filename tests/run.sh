@@ -2295,6 +2295,255 @@ env QORX_SELFHOST_INPUT="$tmpdir/hs_f4_generics.qrx" QORX_SELFHOST_OUT="$tmpdir/
 grep -q 'target triple = "x86_64-pc-windows-gnu"' "$tmpdir/hs_f4_generics_win.ll" || fail "selfhost F4 target triple"
 pass "selfhost generics and driver parity"
 
+echo "== selfhost CLI and package parity (M8e-E1/E2) =="
+# M8e-E1: CLI option validation, help/version, direct compile/run defaults,
+# exit-code propagation, and emit-llvm/run behavior in the selfhost compiler.
+"$tmpdir/qorxselfc" --help >"$tmpdir/hs_e1_help.out" 2>&1
+grep -q "Usage:" "$tmpdir/hs_e1_help.out" || fail "selfhost E1 help usage"
+grep -q "qorxc build" "$tmpdir/hs_e1_help.out" || fail "selfhost E1 help package commands"
+grep -q -- "--freestanding" "$tmpdir/hs_e1_help.out" || fail "selfhost E1 help options"
+hs_e1_version="$("$tmpdir/qorxselfc" --version 2>&1)"
+assert_eq "selfhost E1 version" "qorxc 0.2.0" "$hs_e1_version"
+
+set +e
+env -u QORX_SELFHOST_INPUT -u QORX_SELFHOST_OUT "$tmpdir/qorxselfc" --bogus >"$tmpdir/hs_e1_bogus.out" 2>"$tmpdir/hs_e1_bogus.err"
+hs_e1_code=$?
+set -e
+[ "$hs_e1_code" -ne 0 ] || fail "selfhost E1 unknown option should fail"
+grep -q "unknown option" "$tmpdir/hs_e1_bogus.err" || fail "selfhost E1 unknown option diagnostic"
+
+set +e
+env -u QORX_SELFHOST_INPUT -u QORX_SELFHOST_OUT "$tmpdir/qorxselfc" "$tmpdir/hs_missing.qrx" -o >"$tmpdir/hs_e1_miss.out" 2>"$tmpdir/hs_e1_miss.err"
+hs_e1_code=$?
+set -e
+[ "$hs_e1_code" -ne 0 ] || fail "selfhost E1 missing option value should fail"
+grep -q "missing value for" "$tmpdir/hs_e1_miss.err" || fail "selfhost E1 missing option value diagnostic"
+
+printf 'fn main() -> i32 { return 0 }\n' >"$tmpdir/hs_e1_badext.txt"
+set +e
+env -u QORX_SELFHOST_INPUT -u QORX_SELFHOST_OUT "$tmpdir/qorxselfc" "$tmpdir/hs_e1_badext.txt" >"$tmpdir/hs_e1_ext.out" 2>"$tmpdir/hs_e1_ext.err"
+hs_e1_code=$?
+set -e
+[ "$hs_e1_code" -ne 0 ] || fail "selfhost E1 wrong extension should fail"
+grep -q "expected a .qrx source file" "$tmpdir/hs_e1_ext.err" || fail "selfhost E1 wrong extension diagnostic"
+
+set +e
+env -u QORX_SELFHOST_INPUT -u QORX_SELFHOST_OUT "$tmpdir/qorxselfc" >"$tmpdir/hs_e1_noargs.out" 2>"$tmpdir/hs_e1_noargs.err"
+hs_e1_code=$?
+set -e
+[ "$hs_e1_code" -ne 0 ] || fail "selfhost E1 no args should fail"
+grep -q "Usage:" "$tmpdir/hs_e1_noargs.err" || fail "selfhost E1 no args help"
+
+set +e
+env -u QORX_SELFHOST_INPUT -u QORX_SELFHOST_OUT "$tmpdir/qorxselfc" --release >"$tmpdir/hs_e1_none.out" 2>"$tmpdir/hs_e1_none.err"
+hs_e1_code=$?
+set -e
+[ "$hs_e1_code" -ne 0 ] || fail "selfhost E1 missing input should fail"
+grep -q "missing input file" "$tmpdir/hs_e1_none.err" || fail "selfhost E1 missing input diagnostic"
+
+cat >"$tmpdir/hs_e1_direct.qrx" << 'Q'
+fn main() -> i32 {
+    println "e1-direct"
+    return 7
+}
+Q
+"$tmpdir/qorxselfc" "$tmpdir/hs_e1_direct.qrx" --emit-llvm >"$tmpdir/hs_e1_ir.log" 2>&1
+[ -f "$tmpdir/hs_e1_direct.ll" ] || fail "selfhost E1 default emit-llvm output"
+grep -q "define i32 @main" "$tmpdir/hs_e1_direct.ll" || fail "selfhost E1 emit-llvm IR"
+"$tmpdir/qorxselfc" "$tmpdir/hs_e1_direct.qrx" >"$tmpdir/hs_e1_build.log" 2>&1
+[ -x "$tmpdir/hs_e1_direct" ] || fail "selfhost E1 default binary output"
+set +e
+hs_e1_run_out="$("$tmpdir/qorxselfc" run "$tmpdir/hs_e1_direct.qrx" 2>"$tmpdir/hs_e1_run.err")"
+hs_e1_code=$?
+set -e
+assert_eq "selfhost E1 direct run output" "e1-direct" "$hs_e1_run_out"
+[ "$hs_e1_code" -eq 7 ] || fail "selfhost E1 direct run exit code"
+"$tmpdir/qorxselfc" run "$tmpdir/hs_e1_direct.qrx" --emit-llvm -o "$tmpdir/hs_e1_emitrun" >"$tmpdir/hs_e1_emitrun.log" 2>&1
+[ -f "$tmpdir/hs_e1_emitrun.ll" ] || fail "selfhost E1 run emit-llvm output"
+
+cat >"$tmpdir/hs_e1_free.qrx" << 'Q'
+fn main() -> i32 { return 0 }
+Q
+"$tmpdir/qorxselfc" "$tmpdir/hs_e1_free.qrx" --freestanding >"$tmpdir/hs_e1_free.log" 2>&1
+[ -f "$tmpdir/hs_e1_free.o" ] || fail "selfhost E1 freestanding default output"
+pass "selfhost E1 CLI/driver parity"
+
+# M8e-E2: package manager in Qorx: new/init/build/run, lockfile, dependencies,
+# package-root module resolution, manifest-path, args/exit propagation, cycles.
+hs_e2="$tmpdir/hs_e2"
+mkdir -p "$hs_e2"
+(
+  cd "$hs_e2"
+  "$tmpdir/qorxselfc" new lib >/dev/null
+  "$tmpdir/qorxselfc" new app >/dev/null
+)
+cat >"$hs_e2/lib/src/lib.qrx" << 'Q'
+fn twice(i32 x) -> i32 {
+    return x * 2
+}
+Q
+cat >"$hs_e2/app/qorx.toml" << 'Q'
+[package]
+name = "app"
+version = "0.1.0"
+main = "src/main.qrx"
+
+[dependencies]
+lib = { path = "../lib" }
+Q
+cat >"$hs_e2/app/src/main.qrx" << 'Q'
+#using <lib> as lib
+
+fn main() -> i32 {
+    println lib.twice(21)
+    return 0
+}
+Q
+hs_e2_build="$(cd "$hs_e2/app" && "$tmpdir/qorxselfc" build --release 2>&1)"
+echo "$hs_e2_build" | grep -q "built app" || fail "selfhost E2 build output"
+[ -x "$hs_e2/app/build/app" ] || fail "selfhost E2 built binary"
+grep -q 'name = "lib"' "$hs_e2/app/qorx.lock" || fail "selfhost E2 lock dependency"
+grep -q 'path = "../lib"' "$hs_e2/app/qorx.lock" || fail "selfhost E2 lock path"
+assert_eq "selfhost E2 package run" "42" "$(cd "$hs_e2/app" && "$tmpdir/qorxselfc" run 2>&1)"
+
+mkdir -p "$hs_e2/initdir"
+"$tmpdir/qorxselfc" init "$hs_e2/initdir" >"$tmpdir/hs_e2_init.log" 2>&1
+[ -f "$hs_e2/initdir/qorx.toml" ] || fail "selfhost E2 init manifest"
+[ -f "$hs_e2/initdir/src/main.qrx" ] || fail "selfhost E2 init main"
+
+mkdir -p "$hs_e2/emptyproj"
+"$tmpdir/qorxselfc" new "$hs_e2/emptyproj" >"$tmpdir/hs_e2_empty.log" 2>&1
+[ -f "$hs_e2/emptyproj/qorx.toml" ] || fail "selfhost E2 new existing empty dir"
+set +e
+"$tmpdir/qorxselfc" new "$hs_e2/emptyproj" >"$tmpdir/hs_e2_nonempty.out" 2>"$tmpdir/hs_e2_nonempty.err"
+hs_e2_code=$?
+set -e
+[ "$hs_e2_code" -ne 0 ] || fail "selfhost E2 new existing non-empty dir should fail"
+grep -q "already exists" "$tmpdir/hs_e2_nonempty.err" || fail "selfhost E2 new existing dir diagnostic"
+
+mkdir -p "$hs_e2/trans/base/src" "$hs_e2/trans/mid/src" "$hs_e2/trans/app/src"
+cat >"$hs_e2/trans/base/qorx.toml" << 'Q'
+[package]
+name = "base"
+version = "0.1.0"
+main = "src/base.qrx"
+Q
+cat >"$hs_e2/trans/base/src/base.qrx" << 'Q'
+fn baseval() -> i32 {
+    return 10
+}
+Q
+cat >"$hs_e2/trans/mid/qorx.toml" << 'Q'
+[package]
+name = "mid"
+version = "0.1.0"
+main = "src/mid.qrx"
+
+[dependencies.base]
+path = "../base"
+Q
+cat >"$hs_e2/trans/mid/src/mid.qrx" << 'Q'
+#using <base> as base
+
+fn midval(i32 x) -> i32 {
+    return base.baseval() + x
+}
+Q
+cat >"$hs_e2/trans/app/qorx.toml" << 'Q'
+[package]
+name = "app"
+version = "0.1.0"
+main = "src/main.qrx"
+
+[dependencies]
+mid = { path = "../mid" }
+Q
+cat >"$hs_e2/trans/app/src/helper.qrx" << 'Q'
+fn bump(i32 x) -> i32 {
+    return x + 1
+}
+Q
+cat >"$hs_e2/trans/app/src/main.qrx" << 'Q'
+#using <app/helper> as helper
+#using <mid> as m
+
+fn main() -> i32 {
+    println helper.bump(m.midval(5))
+    return 0
+}
+Q
+hs_e2_trans="$(cd "$hs_e2" && "$tmpdir/qorxselfc" run --manifest-path "$hs_e2/trans/app/qorx.toml" 2>&1)"
+assert_eq "selfhost E2 transitive deps + manifest-path" "16" "$hs_e2_trans"
+grep -q 'name = "base"' "$hs_e2/trans/app/qorx.lock" || fail "selfhost E2 lock transitive"
+grep -q 'name = "mid"' "$hs_e2/trans/app/qorx.lock" || fail "selfhost E2 lock direct"
+
+mkdir -p "$hs_e2/retpkg/src"
+cat >"$hs_e2/retpkg/qorx.toml" << 'Q'
+[package]
+name = "retpkg"
+version = "0.1.0"
+main = "src/main.qrx"
+Q
+cat >"$hs_e2/retpkg/src/main.qrx" << 'Q'
+fn main() -> i32 {
+    println "pkg-args-ok"
+    return 5
+}
+Q
+set +e
+hs_e2_ret="$("$tmpdir/qorxselfc" run --manifest-path "$hs_e2/retpkg/qorx.toml" -- --not-a-compiler-flag 2>"$tmpdir/hs_e2_ret.err")"
+hs_e2_code=$?
+set -e
+assert_eq "selfhost E2 package program args" "pkg-args-ok" "$hs_e2_ret"
+[ "$hs_e2_code" -eq 5 ] || fail "selfhost E2 package exit code propagation"
+
+mkdir -p "$hs_e2/cycle/one/src" "$hs_e2/cycle/two/src"
+cat >"$hs_e2/cycle/one/qorx.toml" << 'Q'
+[package]
+name = "one"
+version = "0.1.0"
+main = "src/main.qrx"
+
+[dependencies]
+two = { path = "../two" }
+Q
+cat >"$hs_e2/cycle/two/qorx.toml" << 'Q'
+[package]
+name = "two"
+version = "0.1.0"
+main = "src/main.qrx"
+
+[dependencies]
+one = { path = "../one" }
+Q
+printf 'fn main() -> i32 { return 0 }\n' >"$hs_e2/cycle/one/src/main.qrx"
+printf 'fn main() -> i32 { return 0 }\n' >"$hs_e2/cycle/two/src/main.qrx"
+set +e
+(cd "$hs_e2/cycle/one" && "$tmpdir/qorxselfc" build) >"$tmpdir/hs_e2_cycle.out" 2>"$tmpdir/hs_e2_cycle.err"
+hs_e2_code=$?
+set -e
+[ "$hs_e2_code" -ne 0 ] || fail "selfhost E2 dependency cycle should fail"
+grep -q "dependency cycle" "$tmpdir/hs_e2_cycle.err" || fail "selfhost E2 dependency cycle diagnostic"
+
+mkdir -p "$hs_e2/roots/mylib/src" "$hs_e2/roots_entry"
+cat >"$hs_e2/roots/mylib/src/mylib.qrx" << 'Q'
+fn twice(i32 x) -> i32 {
+    return x * 2
+}
+Q
+cat >"$hs_e2/roots_entry/main.qrx" << 'Q'
+#using <mylib> as lib
+
+fn main() -> i32 {
+    println lib.twice(21)
+    return 0
+}
+Q
+hs_e2_roots="$(printf 'mylib\t%s\n' "$hs_e2/roots/mylib/src")"
+hs_e2_root_out="$(env QORX_PKG_ROOTS="$hs_e2_roots" "$tmpdir/qorxselfc" run "$hs_e2/roots_entry/main.qrx" -o "$hs_e2/roots_entry/prog" 2>&1)"
+assert_eq "selfhost E2 QORX_PKG_ROOTS resolution" "42" "$hs_e2_root_out"
+pass "selfhost E2 package manager parity"
+
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
   cargo test --quiet -- --nocapture >/dev/null
