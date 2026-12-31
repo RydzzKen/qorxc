@@ -50,7 +50,7 @@ M4 includes local module loading (`#using "./file.qrx"`), namespace/alias module
 | M7 | Std/module resolution and automatic installation (`qorxc` + `std/`), distribution tooling | `#using <...>` works after install without manual copying | `[x]` |
 | M8a | Generics (monomorphized functions/structs, explicit type args, basic inference) | Generic functions/structs compile and run with clear diagnostics | `[x]` bootstrap |
 | M8b | Package manager (local path deps, lockfile, `qorxc new/init/build/run`) | A multi-package app builds/runs with transitive path deps and `qorx.lock` | `[x]` bootstrap |
-| M8c | Windows target support | Windows-target IR/objects build; hosted binaries link when mingw-w64 is installed | `[~]` bootstrap |
+| M8c | Windows target support | Windows-target IR/objects build; hosted binaries link when mingw-w64 is installed | `[x]` bootstrap |
 | M8d1 | Self-hosting foundations (stdlib/compiler utilities) | `std/fs`, `std/string`, path/env/process helpers, and growable byte buffer utilities are usable for compiler code | `[x]` bootstrap |
 | M8d2 | Language/stdlib prerequisites for compiler code | Enums/match (or equivalent tagged unions), collections/maps, and richer string/byte APIs needed by compiler data structures | `[x]` bootstrap |
 | M8d3 | Self-hosted frontend prototype | Lexer + parser written in Qorx can parse a compiler subset and emit diagnostics/AST dumps | `[x]` |
@@ -66,7 +66,7 @@ M8a ships monomorphized generic functions and structs, explicit type arguments, 
 
 M8b ships `qorx.toml`, local path dependencies (including transitive resolution), `qorx.lock`, package-root module resolution, and `qorxc new/init/build/run`.
 
-M8c ships target aliases (`windows`/`win64`/`windows-x86`/`windows-arm64`/`linux`), clang `-target` forwarding, `.exe` output for Windows targets, and freestanding Windows COFF object generation. Hosted Windows linking is validated by toolchain availability (requires mingw-w64 libs/sysroot).
+M8c ships target aliases (`windows`/`win64`/`windows-x86`/`windows-arm64`/`linux`), clang `-target` forwarding, `.exe` output for Windows targets, freestanding Windows COFF object generation, and mingw-w64 sysroot/libgcc auto-detection for hosted Windows linking. Hosted Windows PE linking is covered by a guarded CI/test when mingw-w64 is available.
 
 M8d (self-hosting) is split into stages:
 - M8d1 foundations (bootstrap complete): `std/fs.qrx`, `std/string.qrx`, `std/env.qrx`, `std/path.qrx`, and `std/buf.qrx` provide file read/write/remove, path basename/dirname/join, env/process helpers, growable `ByteBuf` (including `push_i64`), argv/argc helpers (`args_load`, `argc`, `argv`, `args_free`), and file metadata (`exists`, `is_file`, `is_dir`, `file_size`, `file_info`).
