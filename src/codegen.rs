@@ -1395,6 +1395,34 @@ impl Gen {
                                 all_terminated = all_terminated && arm_terminated;
                                 if !is_last { self.label(&next_label); next = self.fresh("match.next"); }
                             }
+                            crate::parser::MatchPattern::Range(lo, hi, inclusive, pspan) => {
+                                let lov = i64::try_from(*lo).map_err(|_| Diag::new("E103","match range lower bound out of range for i64", *pspan))?;
+                                let hiv = i64::try_from(*hi).map_err(|_| Diag::new("E103","match range upper bound out of range for i64", *pspan))?;
+                                let then = self.fresh("match.case");
+                                let next_label = if is_last { end.clone() } else { next.clone() };
+                                let rlo = self.int_literal(lov as i128, &cmp_ty, *pspan)?;
+                                let rhi = self.int_literal(hiv as i128, &cmp_ty, *pspan)?;
+                                let c1 = self.fresh("%t");
+                                let ge = if is_unsigned(&cmp_ty) { "icmp uge" } else { "icmp sge" };
+                                self.line(format!("{} = {} {} {}, {}", c1, ge, llvm(&cmp_ty), val, rlo));
+                                let c2 = self.fresh("%t");
+                                let le = match (is_unsigned(&cmp_ty), inclusive) {
+                                    (false, true) => "icmp sle", (true, true) => "icmp ule",
+                                    (false, false) => "icmp slt", (true, false) => "icmp ult",
+                                };
+                                self.line(format!("{} = {} {} {}, {}", c2, le, llvm(&cmp_ty), val, rhi));
+                                let both = self.fresh("%t");
+                                self.line(format!("{} = and i1 {}, {}", both, c1, c2));
+                                self.cond_br(&both, &then, &next_label);
+                                self.label(&then);
+                                self.push_scope();
+                                for st in &arm.body { if self.terminated { break; } self.emit_stmt(st)?; }
+                                let arm_terminated = self.terminated;
+                                if !self.terminated { let _ = self.emit_scope_defers()?; self.br(&end); }
+                                self.pop_scope();
+                                all_terminated = all_terminated && arm_terminated;
+                                if !is_last { self.label(&next_label); next = self.fresh("match.next"); }
+                            }
                             crate::parser::MatchPattern::EnumVariant(en, variant, bind, pspan) => {
                                 let (nv, pty) = self.enum_variant_info(en, variant, *pspan)?;
                                 if bind.is_some() && pty.is_none() { return Err(Diag::new("E102", format!("variant `{}.{}` has no payload to bind", en, variant), *pspan)); }
@@ -1440,6 +1468,9 @@ impl Gen {
                             }
                             crate::parser::MatchPattern::Int(_, pspan) => {
                                 return Err(Diag::new("E102", "integer pattern cannot match a payload enum", *pspan));
+                            }
+                            crate::parser::MatchPattern::Range(_, _, _, pspan) => {
+                                return Err(Diag::new("E102", "integer range pattern cannot match a payload enum", *pspan));
                             }
                             crate::parser::MatchPattern::EnumVariant(en, variant, bind, pspan) => {
                                 if *en != ename { return Err(Diag::new("E102", format!("pattern enum `{}` does not match value enum `{}`", en, ename), *pspan)); }

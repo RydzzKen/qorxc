@@ -4,6 +4,91 @@ extern "C" {
     fn fwrite(*u8 ptr, u64 size, u64 nmemb, *u8 stream) -> u64
     fn fclose(*u8 stream) -> i32
     fn remove(*u8 path) -> i32
+    fn fseek(*u8 stream, i64 offset, i32 whence) -> i32
+    fn ftell(*u8 stream) -> i64
+    fn access(*u8 path, i32 mode) -> i32
+    fn opendir(*u8 path) -> *u8
+    fn closedir(*u8 dir) -> i32
+}
+
+// Metadata for a path.
+struct FileInfo {
+    bool exists
+    bool is_file
+    bool is_dir
+    i64 size
+}
+
+// True when `path` exists.
+fn exists(*u8 path) -> bool {
+    return access(path, 0) == 0
+}
+
+// True when `path` is a directory.
+fn is_dir(*u8 path) -> bool {
+    *u8 d = opendir(path)
+    if (d == 0 as *u8) {
+        return false
+    }
+    i32 rc = closedir(d)
+    if (rc != 0) {
+        return false
+    }
+    return true
+}
+
+// True when `path` is a regular/file-like entry.
+fn is_file(*u8 path) -> bool {
+    if (is_dir(path)) {
+        return false
+    }
+    *u8 stream = fopen(path, "rb")
+    if (stream == 0 as *u8) {
+        return false
+    }
+    fclose(stream)
+    return true
+}
+
+// Size in bytes of `path`, or -1 when unavailable.
+fn file_size(*u8 path) -> i64 {
+    if (is_dir(path)) {
+        return 0 - 1
+    }
+    *u8 stream = fopen(path, "rb")
+    if (stream == 0 as *u8) {
+        return 0 - 1
+    }
+    i32 rc = fseek(stream, 0, 2)
+    if (rc != 0) {
+        fclose(stream)
+        return 0 - 1
+    }
+    i64 n = ftell(stream)
+    fclose(stream)
+    if (n < 0) {
+        return 0 - 1
+    }
+    return n
+}
+
+// Gather metadata for `path`. Missing paths have exists == false and size == -1.
+fn file_info(*u8 path) -> FileInfo {
+    FileInfo info = FileInfo { exists: false, is_file: false, is_dir: false, size: 0 - 1 }
+    info.exists = exists(path)
+    if (!info.exists) {
+        return info
+    }
+    info.is_dir = is_dir(path)
+    if (info.is_dir) {
+        info.size = 0
+        return info
+    }
+    info.is_file = is_file(path)
+    if (info.is_file) {
+        info.size = file_size(path)
+    }
+    return info
 }
 
 // Read at most `cap` bytes from `path` into `buf`.

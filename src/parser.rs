@@ -117,6 +117,7 @@ impl Expr {
 #[derive(Debug, Clone)]
 pub enum MatchPattern {
     Int(i128, Span),
+    Range(i128, i128, bool, Span), // inclusive range flag
     EnumVariant(String, String, Option<String>, Span), // enum, variant, optional binding
     Wildcard(Span),
 }
@@ -236,6 +237,56 @@ impl Parser {
         }
         if args.is_empty() { self.i = save; return None; }
         Some(args)
+    }
+
+    fn parse_match_atom(&mut self) -> Result<MatchPattern, Diag> {
+        if *self.peek()==Tok::Ident("_".to_string()) { let t=self.next(); return Ok(MatchPattern::Wildcard(t.span)); }
+        match self.peek().clone() {
+            Tok::Int(n) => { let t=self.next(); Ok(MatchPattern::Int(n as i128, t.span)) }
+            Tok::Minus => { let t=self.next(); let t2=self.next(); match t2.tok { Tok::Int(n)=>Ok(MatchPattern::Int(-(n as i128), Span{start:t.span.start,end:t2.span.end})), _=>Err(Diag::new("E010","expected integer match pattern", t2.span)) } }
+            Tok::Ident(name) => {
+                let t=self.next();
+                if *self.peek()==Tok::Dot {
+                    self.next();
+                    let (v,vs)=self.ident()?;
+                    let mut bind = None;
+                    let mut end = vs.end;
+                    if *self.peek()==Tok::LParen {
+                        self.next();
+                        let (bname,bspan)=self.ident()?;
+                        bind = Some(bname);
+                        let close=self.expect(Tok::RParen, "`)`")?;
+                        end = close.span.end;
+                        let _ = bspan;
+                    }
+                    Ok(MatchPattern::EnumVariant(name, v, bind, Span{start:t.span.start,end}))
+                } else if name=="_" {
+                    Ok(MatchPattern::Wildcard(t.span))
+                } else {
+                    Err(Diag::new("E010", format!("expected enum variant pattern like `Enum.Variant` or `_` (got `{}`)", name), t.span).with_help("use `EnumName.Variant`, `Enum.Variant(x)`, an integer literal, a range, or `_`"))
+                }
+            }
+            _ => Err(Diag::new("E010","expected match pattern", self.peek_span()))
+        }
+    }
+
+    fn parse_match_pattern(&mut self) -> Result<MatchPattern, Diag> {
+        let first = self.parse_match_atom()?;
+        if let MatchPattern::Int(lo, sp) = first {
+            let mut inclusive = false;
+            let mut is_range = false;
+            if self.eat(&Tok::DotDotEq) { inclusive = true; is_range = true; }
+            else if self.eat(&Tok::DotDot) { is_range = true; }
+            if is_range {
+                let hi = match self.parse_match_atom()? {
+                    MatchPattern::Int(v, _) => v,
+                    _ => return Err(Diag::new("E010", "expected integer range bound", sp)),
+                };
+                return Ok(MatchPattern::Range(lo, hi, inclusive, sp));
+            }
+            return Ok(MatchPattern::Int(lo, sp));
+        }
+        Ok(first)
     }
 
     fn primary(&mut self) -> Result<Expr,Diag> {
@@ -475,42 +526,28 @@ impl Parser {
             loop {
                 self.skip_newlines();
                 if *self.peek()==Tok::RBrace { break; }
-                let pattern = if *self.peek()==Tok::Ident("_".to_string()) { let t=self.next(); MatchPattern::Wildcard(t.span) } else { 
-                    // allow Enum.Variant or integer
-                    match self.peek().clone() {
-                        Tok::Int(n) => { let t=self.next(); MatchPattern::Int(n as i128, t.span) }
-                        Tok::Minus => { let t=self.next(); let t2=self.next(); match t2.tok { Tok::Int(n)=>MatchPattern::Int(-(n as i128), Span{start:t.span.start,end:t2.span.end}), _=>return Err(Diag::new("E010","expected integer match pattern", t2.span)) } }
-                        Tok::Ident(name) => {
-                            let t=self.next();
-                            if *self.peek()==Tok::Dot {
-                                self.next();
-                                let (v,vs)=self.ident()?;
-                                let mut bind = None;
-                                let mut end = vs.end;
-                                if *self.peek()==Tok::LParen {
-                                    self.next();
-                                    let (bname,bspan)=self.ident()?;
-                                    bind = Some(bname);
-                                    let close=self.expect(Tok::RParen, "`)`")?;
-                                    end = close.span.end;
-                                    let _ = bspan;
-                                }
-                                MatchPattern::EnumVariant(name, v, bind, Span{start:t.span.start,end})
-                            } else if name=="_" {
-                                MatchPattern::Wildcard(t.span)
-                            } else {
-                                return Err(Diag::new("E010", format!("expected enum variant pattern like `Enum.Variant` or `_` (got `{}`)", name), t.span).with_help("use `EnumName.Variant`, `Enum.Variant(x)`, an integer literal, or `_`"));
-                            }
-                        }
-                        _ => return Err(Diag::new("E010","expected match pattern", self.peek_span()))
-                    }
-                };
+                let first = self.parse_match_pattern()?;
+                let mut patterns = vec![first];
+                while self.eat(&Tok::Pipe) {
+                    self.skip_newlines();
+                    patterns.push(self.parse_match_pattern()?);
+                }
+                let has_bind = patterns.iter().any(|p| matches!(p, MatchPattern::EnumVariant(_, _, Some(_), _)));
+                let has_wild = patterns.iter().any(|p| matches!(p, MatchPattern::Wildcard(_)));
+                if patterns.len() > 1 && has_bind {
+                    return Err(Diag::new("E010", "or-pattern bindings are not supported yet", self.peek_span()).with_help("use separate match arms when binding payloads"));
+                }
+                if patterns.len() > 1 && has_wild {
+                    return Err(Diag::new("E010", "`_` cannot be combined with other patterns using `|`", self.peek_span()));
+                }
                 // accept => or :
                 if !self.eat(&Tok::FatArrow) {
                     self.expect(Tok::Colon, "`=>` or `:`")?;
                 }
                 let body = if *self.peek()==Tok::LBrace { self.block()? } else { let st=self.simple_stmt()?; if *self.peek()==Tok::Newline { self.next(); } vec![st] };
-                arms.push(MatchArm{pattern, body});
+                for pattern in patterns {
+                    arms.push(MatchArm{pattern, body: body.clone()});
+                }
                 self.skip_newlines();
                 if *self.peek()==Tok::RBrace { break; }
             }

@@ -483,17 +483,20 @@ Bootstrap APIs:
 - `fs.read_file(path, buf, cap) -> i64` (`-1` on error)
 - `fs.write_file(path, data, len) -> i64` (`-1` on error)
 - `fs.remove_file(path) -> i64`
+- `fs.exists(path) -> bool`, `fs.is_file(path) -> bool`, `fs.is_dir(path) -> bool`, `fs.file_size(path) -> i64`, `fs.file_info(path) -> FileInfo`
 - `st.str_length(s) -> i64`
 - `st.str_equal(a, b) -> bool`
 - `st.str_copy(dst, src, cap) -> i64`
+- `st.index_of(haystack, needle) -> i64`, `st.substr(s, start, len, out, cap) -> i64`, `st.find_byte_from(s, needle, start) -> i64`, `st.count_byte(s, needle) -> i64`
 - `env.get(name) -> *u8` (`null` when missing)
 - `env.run(command) -> i32`
 - `env.exit_process(status)`
+- `env.args_load() -> ArgList`, `env.args_free(a)`, `env.argc(a) -> i64`, `env.argv(a, index) -> *u8`
 - `path.basename(path, out, cap) -> i64`
 - `path.dirname(path, out, cap) -> i64`
 - `path.join(a, b, out, cap) -> i64`
-- `buf.new_buf() -> ByteBuf`, `buf.free_buf(&b)`, `buf.reserve(&b, need)`, `buf.push_byte(&b,c)`, `buf.push_bytes(&b,ptr,n)`, `buf.push_cstr(&b,s)`, `buf.cstr(&b)`, `buf.clear(&b)`
-- `vec.vec_new<T>()`, `vec.vec_push<T>(&v, value)`, `vec.vec_get<T>(&v, i)`, `vec.vec_set<T>(&v, i, value)`, `vec.vec_len<T>(&v)`, `vec.vec_free<T>(&v)`
+- `buf.new_buf() -> ByteBuf`, `buf.free_buf(&b)`, `buf.reserve(&b, need)`, `buf.push_byte(&b,c)`, `buf.push_bytes(&b,ptr,n)`, `buf.push_cstr(&b,s)`, `buf.push_i64(&b, value)`, `buf.cstr(&b)`, `buf.clear(&b)`
+- `vec.vec_new<T>()`, `vec.vec_push<T>(&v, value)`, `vec.vec_get<T>(&v, i)`, `vec.vec_set<T>(&v, i, value)`, `vec.vec_len<T>(&v)`, `vec.vec_pop<T>(&v, out)`, `vec.vec_clear<T>(&v)`, `vec.vec_free<T>(&v)`
 
 ## Enums and Match (M8d2 bootstrap)
 
@@ -524,7 +527,7 @@ fn main() -> i32 {
 }
 ```
 
-Current support: C-like enums (i32 variants, optional explicit values), payload variants (`Variant(Type)`, constructor `Enum.Variant(x)`), `match` statement with integer/enum patterns, payload binding (`Variant(x)`), and `_` wildcard, `sizeof(T)` / `alignof(T)`.
+Current support: C-like enums (i32 variants, optional explicit values), payload variants (`Variant(Type)`, constructor `Enum.Variant(x)`), `match` statement with integer/enum patterns, integer ranges (`1..=3`, `4..9`), or-patterns (`Color.Red | Color.Blue`), payload binding (`Variant(x)`), and `_` wildcard, `sizeof(T)` / `alignof(T)`.
 
 ## Vec and StrMap std (M8d2 bootstrap)
 
@@ -542,12 +545,18 @@ fn main() -> i32 {
     mp = m.sm_set(mp, "foo", 42)
     bool ok = false
     println m.sm_get(mp, "foo", &ok)
+    mp = m.sm_remove(mp, "foo")
     m.sm_free(mp)
+
+    m.StrMapPtr pm = m.smp_new()
+    pm = m.smp_set(pm, "key", "value")
+    println m.smp_get(pm, "key", &ok)
+    m.smp_free(pm)
     return 0
 }
 ```
 
-`std/string` also includes bootstrap helpers like `starts_with`, `ends_with`, `find_byte`, `contains_byte`, `contains`, `last_index_of_byte`, `copy_n`, `append`, `trim`, and `parse_i64`.
+`std/map` also provides `sm_clear`, `sm_value_at`, `smp_has`, `smp_clear`, and `smp_remove`. `std/string` also includes bootstrap helpers like `starts_with`, `ends_with`, `find_byte`, `contains_byte`, `contains`, `last_index_of_byte`, `index_of`, `substr`, `find_byte_from`, `count_byte`, `copy_n`, `append`, `trim`, `parse_i64`, `is_alpha_byte`, `is_digit_byte`, and `is_alnum_byte`.
 
 
 These are small C-interop wrappers intended as foundations for future self-hosting work.

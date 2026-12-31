@@ -51,8 +51,8 @@ M4 includes local module loading (`#using "./file.qrx"`), namespace/alias module
 | M8a | Generics (monomorphized functions/structs, explicit type args, basic inference) | Generic functions/structs compile and run with clear diagnostics | `[x]` bootstrap |
 | M8b | Package manager (local path deps, lockfile, `qorxc new/init/build/run`) | A multi-package app builds/runs with transitive path deps and `qorx.lock` | `[x]` bootstrap |
 | M8c | Windows target support | Windows-target IR/objects build; hosted binaries link when mingw-w64 is installed | `[~]` bootstrap |
-| M8d1 | Self-hosting foundations (stdlib/compiler utilities) | `std/fs`, `std/string`, path/env/process helpers, and growable byte buffer utilities are usable for compiler code | `[~]` bootstrap |
-| M8d2 | Language/stdlib prerequisites for compiler code | Enums/match (or equivalent tagged unions), collections/maps, and richer string/byte APIs needed by compiler data structures | `[~]` bootstrap (payload enum + map/string APIs added) |
+| M8d1 | Self-hosting foundations (stdlib/compiler utilities) | `std/fs`, `std/string`, path/env/process helpers, and growable byte buffer utilities are usable for compiler code | `[x]` bootstrap |
+| M8d2 | Language/stdlib prerequisites for compiler code | Enums/match (or equivalent tagged unions), collections/maps, and richer string/byte APIs needed by compiler data structures | `[x]` bootstrap |
 | M8d3 | Self-hosted frontend prototype | Lexer + parser written in Qorx can parse a compiler subset and emit diagnostics/AST dumps | `[x]` |
 | M8d4 | Self-hosted codegen/driver bootstrap | Qorx-written compiler subset can emit LLVM IR and drive clang for simple programs | `[x]` bootstrap |
 | M8d5 | Full self-host | Qorx-written compiler can build the current compiler and pass the test suite | `[x]` bootstrap (A-F5 done) |
@@ -69,8 +69,8 @@ M8b ships `qorx.toml`, local path dependencies (including transitive resolution)
 M8c ships target aliases (`windows`/`win64`/`windows-x86`/`windows-arm64`/`linux`), clang `-target` forwarding, `.exe` output for Windows targets, and freestanding Windows COFF object generation. Hosted Windows linking is validated by toolchain availability (requires mingw-w64 libs/sysroot).
 
 M8d (self-hosting) is split into stages:
-- M8d1 foundations: `std/fs.qrx`, `std/string.qrx`, `std/env.qrx`, `std/path.qrx`, and `std/buf.qrx` are added (bootstrap). Still missing argv/argc helpers and richer file metadata APIs.
-- M8d2 prerequisites: C-like `enum` + `match`, enum payloads with match binding (`Variant(x)`), `sizeof/alignof`, generic `std/vec.qrx`, `std/map.qrx` (`StrMapI64`), and richer `std/string` APIs (bootstrap). Still missing richer pattern matching/ergonomics, broader collections, and more compiler-oriented APIs.
+- M8d1 foundations (bootstrap complete): `std/fs.qrx`, `std/string.qrx`, `std/env.qrx`, `std/path.qrx`, and `std/buf.qrx` provide file read/write/remove, path basename/dirname/join, env/process helpers, growable `ByteBuf` (including `push_i64`), argv/argc helpers (`args_load`, `argc`, `argv`, `args_free`), and file metadata (`exists`, `is_file`, `is_dir`, `file_size`, `file_info`).
+- M8d2 prerequisites (bootstrap complete): C-like `enum` + `match`, enum payloads with match binding (`Variant(x)`), `match` ergonomics (or-patterns `A | B` and integer ranges `a..=b` / `a..b` in both `qorxc` and the selfhost compiler), `sizeof/alignof`, generic `std/vec.qrx` (`pop`, `clear`, and reserve/push/get/set/len), `std/map.qrx` (`StrMapI64` and `StrMapPtr` with remove/clear/value-at), and richer compiler-oriented `std/string` helpers (`index_of`, `substr`, `find_byte_from`, `count_byte`, `is_alpha_byte`, `is_digit_byte`, `is_alnum_byte`).
 - M8d3 frontend prototype: `selfhost/src/main.qrx` implements a lexer + recursive-descent parser in Qorx for a compiler subset (fn/struct/enum/extern/using/let/if/while/match/expr basics), emits AST dumps + diagnostics, and self-parses to `== OK ==`.
 - M8d4 split (bootstrap codegen/driver in Qorx, `selfhost/src/compiler.qrx`):
   - [x] **M8d4-A**: minimal codegen+driver (`fn main`, `print/println` string/int, `return`, emit LLVM IR, drive `clang`)

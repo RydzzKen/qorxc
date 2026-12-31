@@ -1,4 +1,4 @@
-#using <alloc> as alloc
+#using <alloc>
 
 extern "C" {
     fn memcpy(*u8 dst, *u8 src, u64 n) -> *u8
@@ -17,7 +17,7 @@ fn vec_new<T>() -> Vec<T> {
 
 fn vec_free<T>(*Vec<T> v) {
     if (v->data != 0 as *T) {
-        alloc.dealloc(v->data as *u8)
+        dealloc(v->data as *u8)
     }
     v->data = 0 as *T
     v->len = 0
@@ -34,7 +34,7 @@ fn vec_reserve<T>(*Vec<T> v, i64 need) -> bool {
         new_cap = new_cap * 2
     }
     i64 bytes = new_cap * sizeof(T)
-    *u8 p = alloc.alloc(bytes)
+    *u8 p = alloc(bytes)
     if (p == 0 as *u8) {
         return false
     }
@@ -42,7 +42,7 @@ fn vec_reserve<T>(*Vec<T> v, i64 need) -> bool {
         memcpy(p, v->data as *u8, (v->len * sizeof(T)) as u64)
     }
     if (v->data != 0 as *T) {
-        alloc.dealloc(v->data as *u8)
+        dealloc(v->data as *u8)
     }
     v->data = p as *T
     v->cap = new_cap
@@ -70,4 +70,19 @@ fn vec_set<T>(*Vec<T> v, i64 index, T value) {
 
 fn vec_len<T>(*Vec<T> v) -> i64 {
     return v->len
+}
+
+fn vec_clear<T>(*Vec<T> v) {
+    v->len = 0
+}
+
+// Remove and store the last element. Returns false when empty.
+fn vec_pop<T>(*Vec<T> v, *T out) -> bool {
+    if (v->len <= 0) {
+        return false
+    }
+    v->len = v->len - 1
+    *T p = ((v->data as i64) + (v->len * sizeof(T))) as *T
+    *out = *p
+    return true
 }

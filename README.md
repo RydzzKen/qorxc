@@ -96,7 +96,7 @@ fn main() -> i32 {
 - [x] M5 (bootstrap): `--freestanding`, volatile, atomics, asm; kernel ELF builds (QEMU-ready)
 - [x] M6 (bootstrap): `net` (UDP via extern C), `thread` (pthread), SIMD (`core/simd` Vec4/dot), `alloc` (malloc/free)
 - [x] M7: bundled std/module resolution, auto-install tooling (`qorxc std list/install/which/paths`), informative module errors
-- [~] M8: generics (done), package manager bootstrap (done), Windows target bootstrap (done), self-hosting split into M8d1-M8d5 (foundations started; compiler still Rust)
+- [~] M8: generics (done), package manager bootstrap (done), Windows target bootstrap (done), self-hosting M8d1-M8d5 bootstrap complete (M8e drop-in/global install pending)
 - [ ] M9-M10 (Phase 4): memory safety without GC/performance loss — ownership + `unsafe` boundary, then safe references/lifetimes/borrow checking
 
 ## Not yet

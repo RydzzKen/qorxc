@@ -1,4 +1,4 @@
-#using <alloc> as alloc
+#using <alloc>
 
 extern "C" {
     fn memcpy(*u8 dst, *u8 src, u64 n) -> *u8
@@ -18,7 +18,7 @@ fn new_buf() -> ByteBuf {
 
 fn free_buf(*ByteBuf b) {
     if (b->data != 0 as *u8) {
-        alloc.dealloc(b->data)
+        dealloc(b->data)
     }
     b->data = 0 as *u8
     b->len = 0
@@ -34,7 +34,7 @@ fn reserve(*ByteBuf b, i64 need) -> bool {
     while (new_cap < need) {
         new_cap = new_cap * 2
     }
-    *u8 p = alloc.alloc(new_cap)
+    *u8 p = alloc(new_cap)
     if (p == 0 as *u8) {
         return false
     }
@@ -42,7 +42,7 @@ fn reserve(*ByteBuf b, i64 need) -> bool {
         memcpy(p, b->data, b->len as u64)
     }
     if (b->data != 0 as *u8) {
-        alloc.dealloc(b->data)
+        dealloc(b->data)
     }
     b->data = p
     b->cap = new_cap
@@ -84,4 +84,35 @@ fn cstr(*ByteBuf b) -> *u8 {
 
 fn clear(*ByteBuf b) {
     b->len = 0
+}
+
+// Append decimal representation of an i64.
+fn push_i64(*ByteBuf b, i64 value) -> bool {
+    if (value == 0) {
+        return push_byte(b, 48)
+    }
+    i64 v = value
+    bool neg = false
+    if (v < 0) {
+        neg = true
+    }
+    [24]u8 tmp
+    i64 n = 0
+    while (v != 0) {
+        i64 d = v % 10
+        if (d < 0) { d = 0 - d }
+        *u8 p = (&tmp[0] as i64 + n) as *u8
+        *p = (48 + d) as u8
+        n = n + 1
+        v = v / 10
+    }
+    if (neg) {
+        if (!push_byte(b, 45)) { return false }
+    }
+    while (n > 0) {
+        n = n - 1
+        *u8 p = (&tmp[0] as i64 + n) as *u8
+        if (!push_byte(b, *p)) { return false }
+    }
+    return true
 }

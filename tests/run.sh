@@ -951,6 +951,57 @@ m8d1_out="$($QORXC run "$tmpdir/m8d1.qrx" 2>&1)"
 assert_eq "env/path/buf std foundations" "$(printf '9\nhello.qrx\n4\n/tmp\n14\n/tmp/hello.qrx\n10\nhello qorx\n10\nhello qorx\nnoenv')" "$m8d1_out"
 pass "std env/path/buf modules"
 
+# M8d1: argv/argc helpers and richer file metadata
+cat > "$tmpdir/m8d1meta.qrx" << Q
+#using <fs> as fs
+
+fn main() -> i32 {
+    i64 w = fs.write_file("$tmpdir/meta.txt", "abcdef", 6)
+    println w
+    println fs.exists("$tmpdir/meta.txt")
+    println fs.is_file("$tmpdir/meta.txt")
+    println fs.is_dir("$tmpdir/meta.txt")
+    println fs.file_size("$tmpdir/meta.txt")
+    println fs.is_dir("$tmpdir")
+    println fs.is_file("$tmpdir")
+    println fs.exists("$tmpdir/no-such-m8d1-file")
+    fs.FileInfo fi = fs.file_info("$tmpdir/meta.txt")
+    println fi.exists
+    println fi.is_file
+    println fi.size
+    fs.FileInfo di = fs.file_info("$tmpdir")
+    println di.is_dir
+    fs.FileInfo mi = fs.file_info("$tmpdir/no-such-m8d1-file")
+    println mi.exists
+    println mi.size
+    fs.remove_file("$tmpdir/meta.txt")
+    println fs.exists("$tmpdir/meta.txt")
+    return 0
+}
+Q
+m8d1meta_out="$($QORXC run "$tmpdir/m8d1meta.qrx" 2>&1)"
+assert_eq "fs metadata std api" "$(printf '6\ntrue\ntrue\nfalse\n6\ntrue\nfalse\nfalse\ntrue\ntrue\n6\ntrue\nfalse\n-1\nfalse')" "$m8d1meta_out"
+pass "std fs metadata api"
+
+cat > "$tmpdir/m8d1args.qrx" << 'Q'
+#using <env> as env
+
+fn main() -> i32 {
+    env.ArgList args = env.args_load()
+    println env.argc(args)
+    println env.argv(args, 1)
+    println env.argv(args, 2)
+    bool oob = env.argv(args, 9) == 0 as *u8
+    println oob
+    env.args_free(args)
+    return 0
+}
+Q
+"$QORXC" "$tmpdir/m8d1args.qrx" -o "$tmpdir/m8d1args_bin" >/tmp/qorxc_m8d1args.log 2>&1
+m8d1args_out="$("$tmpdir/m8d1args_bin" alpha beta 2>&1)"
+assert_eq "env argc/argv std api" "$(printf '3\nalpha\nbeta\ntrue')" "$m8d1args_out"
+pass "std env argc/argv api"
+
 echo "== m8d2 enums/match/sizeof/vec =="
 cat > "$tmpdir/m8d2.qrx" << 'Q'
 enum Color {
@@ -1107,6 +1158,130 @@ Q
 m8d2map_out="$($QORXC run "$tmpdir/m8d2map.qrx" 2>&1)"
 assert_eq "strmap + string api" "$(printf '30\ntrue\nfalse\n2\ntrue\ntrue\ntrue\nhello world\n-42\ntrue\nhi')" "$m8d2map_out"
 pass "strmap + richer string api"
+
+# M8d2: or-patterns and integer range patterns in match
+cat > "$tmpdir/m8d2patterns.qrx" << 'Q'
+enum Color { Red, Green, Blue }
+
+fn classify(Color c) -> i64 {
+    match (c) {
+        Color.Red | Color.Blue: { return 1 }
+        Color.Green: { return 2 }
+        _: { return 0 }
+    }
+    return -1
+}
+
+fn bucket(i64 x) -> i64 {
+    match (x) {
+        0 => { return 100 }
+        1..=3 => { return 200 }
+        4..9 => { return 300 }
+        -5..=-1 => { return 400 }
+        _ => { return 500 }
+    }
+    return 0
+}
+
+fn main() -> i32 {
+    println classify(Color.Red)
+    println classify(Color.Green)
+    println classify(Color.Blue)
+    println bucket(0)
+    println bucket(1)
+    println bucket(3)
+    println bucket(4)
+    println bucket(8)
+    println bucket(9)
+    println bucket(-3)
+    println bucket(-1)
+    println bucket(10)
+    return 0
+}
+Q
+m8d2patterns_out="$($QORXC run "$tmpdir/m8d2patterns.qrx" 2>&1)"
+assert_eq "match or/range patterns" "$(printf '1\n2\n1\n100\n200\n200\n300\n300\n500\n400\n400\n500')" "$m8d2patterns_out"
+pass "match or/range patterns"
+
+# M8d2: broader collections and compiler-oriented byte/string helpers
+cat > "$tmpdir/m8d2collections.qrx" << 'Q'
+#using <map> as m
+#using <string> as st
+#using <buf> as buf
+#using <vec> as vec
+
+fn main() -> i32 {
+    m.StrMapI64 mp = m.sm_new()
+    mp = m.sm_set(mp, "foo", 30)
+    mp = m.sm_set(mp, "bar", 20)
+    mp = m.sm_set(mp, "baz", 40)
+    mp = m.sm_remove(mp, "bar")
+    println m.sm_len(mp)
+    println m.sm_has(mp, "bar")
+    println m.sm_value_at(mp, 0)
+    println m.sm_value_at(mp, 1)
+    m.sm_clear(&mp)
+    println m.sm_len(mp)
+    m.sm_free(mp)
+
+    m.StrMapPtr pm = m.smp_new()
+    pm = m.smp_set(pm, "a", "first")
+    pm = m.smp_set(pm, "b", "second")
+    pm = m.smp_set(pm, "a", "updated")
+    bool ok = false
+    println m.smp_get(pm, "a", &ok)
+    println ok
+    pm = m.smp_remove(pm, "b")
+    println m.smp_len(pm)
+    bool ok2 = false
+    m.smp_get(pm, "b", &ok2)
+    println ok2
+    m.smp_free(pm)
+
+    println st.index_of("abcabc", "bc")
+    println st.index_of("abc", "z")
+    [16]u8 sub
+    i64 sn = st.substr("hello world", 6, 5, &sub[0], 16)
+    println sn
+    println &sub[0]
+    println st.count_byte("banana", 97)
+    println st.find_byte_from("banana", 97, 2)
+    println st.is_alpha_byte(95)
+    println st.is_digit_byte(57)
+    println st.is_alnum_byte(95)
+
+    buf.ByteBuf b = buf.new_buf()
+    buf.push_i64(&b, 0)
+    buf.push_byte(&b, 58)
+    buf.push_i64(&b, -123)
+    buf.push_byte(&b, 58)
+    buf.push_i64(&b, 9000000000)
+    *u8 bs = buf.cstr(&b)
+    println bs
+    buf.free_buf(&b)
+
+    vec.Vec<i64> v = vec.vec_new<i64>()
+    vec.vec_push<i64>(&v, 10)
+    vec.vec_push<i64>(&v, 20)
+    i64 popped = 0
+    bool pok = vec.vec_pop<i64>(&v, &popped)
+    println pok
+    println popped
+    println vec.vec_len<i64>(&v)
+    bool pok2 = vec.vec_pop<i64>(&v, &popped)
+    println pok2
+    bool pok3 = vec.vec_pop<i64>(&v, &popped)
+    println pok3
+    vec.vec_push<i64>(&v, 7)
+    vec.vec_clear<i64>(&v)
+    println vec.vec_len<i64>(&v)
+    vec.vec_free<i64>(&v)
+    return 0
+}
+Q
+m8d2collections_out="$($QORXC run "$tmpdir/m8d2collections.qrx" 2>&1)"
+assert_eq "broader collections + byte/string helpers" "$(printf '2\nfalse\n30\n40\n0\nupdated\ntrue\n1\nfalse\n1\n-1\n5\nworld\n3\n3\ntrue\ntrue\ntrue\n0:-123:9000000000\ntrue\n20\n1\ntrue\nfalse\n0')" "$m8d2collections_out"
+pass "broader collections + compiler helpers"
 
 cat > "$tmpdir/nested_struct.qrx" << 'Q'
 struct A { *i64 p
@@ -1562,6 +1737,79 @@ Q
 env QORX_SELFHOST_INPUT="$tmpdir/hs_mod_std.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_mod_std_out" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5d5.log 2>&1
 hs_mod_std_out="$($tmpdir/hs_mod_std_out 2>&1)"
 assert_eq "selfhost std module import" "$(printf '4\ntrue\nfalse')" "$hs_mod_std_out"
+
+# M8d1/M8d2 bootstrap closures under the selfhost compiler
+cat > "$tmpdir/hs_m8d_patterns.qrx" << 'Q'
+enum Color { Red, Green, Blue }
+
+fn classify(Color c) -> i64 {
+    match (c) {
+        Color.Red | Color.Blue => { return 1 }
+        Color.Green => { return 2 }
+        _ => { return 0 }
+    }
+    return -1
+}
+
+fn bucket(i64 x) -> i64 {
+    match (x) {
+        0 => { return 100 }
+        1..=3 => { return 200 }
+        4..9 => { return 300 }
+        -5..=-1 => { return 400 }
+        _ => { return 500 }
+    }
+    return 0
+}
+
+fn main() -> i32 {
+    println classify(Color.Red)
+    println classify(Color.Green)
+    println classify(Color.Blue)
+    println bucket(0)
+    println bucket(2)
+    println bucket(5)
+    println bucket(-4)
+    println bucket(20)
+    return 0
+}
+Q
+"$tmpdir/qorxselfc" "$tmpdir/hs_m8d_patterns.qrx" -o "$tmpdir/hs_m8d_patterns_out" >/tmp/qorxselfc_m8d_patterns.log 2>&1
+hs_m8d_patterns_out="$("$tmpdir/hs_m8d_patterns_out" 2>&1)"
+assert_eq "selfhost M8d2 or/range patterns" "$(printf '1\n2\n1\n100\n200\n300\n400\n500')" "$hs_m8d_patterns_out"
+pass "selfhost M8d2 or/range patterns"
+
+cat > "$tmpdir/hs_m8d_std.qrx" << Q
+#using <fs> as fs
+#using <string> as st
+#using <buf> as buf
+#using <map> as map
+
+fn main() -> i32 {
+    fs.write_file("$tmpdir/hs_m8d_std.txt", "abcdef", 6)
+    println fs.file_size("$tmpdir/hs_m8d_std.txt")
+    println fs.is_file("$tmpdir/hs_m8d_std.txt")
+    println fs.is_dir("$tmpdir/hs_m8d_std.txt")
+    [16]u8 sub
+    i64 sn = st.substr("hello world", 6, 5, &sub[0], 16)
+    println sn
+    println &sub[0]
+    println st.index_of("banana", "na")
+    buf.ByteBuf b = buf.new_buf()
+    buf.push_i64(&b, -7)
+    println buf.cstr(&b)
+    map.StrMapI64 mp = map.sm_new()
+    mp = map.sm_set(mp, "k", 9)
+    println map.sm_value_at(mp, 0)
+    map.sm_free(mp)
+    fs.remove_file("$tmpdir/hs_m8d_std.txt")
+    return 0
+}
+Q
+"$tmpdir/qorxselfc" "$tmpdir/hs_m8d_std.qrx" -o "$tmpdir/hs_m8d_std_out" >/tmp/qorxselfc_m8d_std.log 2>&1
+hs_m8d_std_out="$("$tmpdir/hs_m8d_std_out" 2>&1)"
+assert_eq "selfhost M8d1/M8d2 std additions" "$(printf '6\ntrue\nfalse\n5\nworld\n2\n-7\n9')" "$hs_m8d_std_out"
+pass "selfhost M8d1/M8d2 std additions"
 
 cat > "$tmpdir/hs_cli.qrx" << 'Q'
 fn main() -> i32 {

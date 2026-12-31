@@ -41,9 +41,12 @@ pub enum Tok {
     GtEq,
     Amp,
     AmpAmp,
+    Pipe,
     PipePipe,
     Comma,
     Dot,
+    DotDot,
+    DotDotEq,
     Colon,
     Question,
     Hash,
@@ -90,6 +93,9 @@ pub fn lex(src: &str) -> Result<(Vec<Token>, Vec<Diag>), Diag> {
             '[' => { i += 1; Tok::LBracket }
             ']' => { i += 1; Tok::RBracket }
             ',' => { i += 1; Tok::Comma }
+            '.' if at(i + 1) == Some('.') => {
+                if at(i + 2) == Some('=') { i += 3; Tok::DotDotEq } else { i += 2; Tok::DotDot }
+            }
             '.' => { i += 1; Tok::Dot }
             ':' => { i += 1; Tok::Colon }
             '?' => { i += 1; Tok::Question }
@@ -118,6 +124,7 @@ pub fn lex(src: &str) -> Result<(Vec<Token>, Vec<Diag>), Diag> {
             '&' if at(i + 1) == Some('&') => { i += 2; Tok::AmpAmp }
             '&' => { i += 1; Tok::Amp }
             '|' if at(i + 1) == Some('|') => { i += 2; Tok::PipePipe }
+            '|' => { i += 1; Tok::Pipe }
             '\'' => {
                 i += 1;
                 let here = pos(i);

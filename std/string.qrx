@@ -172,3 +172,75 @@ fn contains(*u8 haystack, *u8 needle) -> bool {
     }
     return false
 }
+
+// Index of the first occurrence of `needle`, or -1 when absent.
+fn index_of(*u8 haystack, *u8 needle) -> i64 {
+    i64 nh = str_length(haystack)
+    i64 nn = str_length(needle)
+    if (nn == 0) { return 0 }
+    if (nn > nh) { return 0 - 1 }
+    i64 i = 0
+    while (i <= nh - nn) {
+        *u8 p = (haystack as i64 + i) as *u8
+        if (equals_n(p, needle, nn)) { return i }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+// Find `needle` starting at `start`, or -1.
+fn find_byte_from(*u8 s, u8 needle, i64 start) -> i64 {
+    i64 n = str_length(s)
+    i64 i = start
+    if (i < 0) { i = 0 }
+    while (i < n) {
+        *u8 p = (s as i64 + i) as *u8
+        if (*p == needle) { return i }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+// Copy `len` bytes starting at `start` into `out` (cap bytes), NUL-terminated.
+// Returns copied length or -1 on out-of-range/invalid arguments.
+fn substr(*u8 s, i64 start, i64 len, *u8 out, i64 cap) -> i64 {
+    if (cap <= 0 || start < 0 || len < 0) { return 0 - 1 }
+    i64 n = str_length(s)
+    if (start > n) { return 0 - 1 }
+    i64 avail = n - start
+    i64 m = len
+    if (m > avail) { m = avail }
+    if (m >= cap) { m = cap - 1 }
+    if (m > 0) {
+        *u8 src = (s as i64 + start) as *u8
+        memcpy(out, src, m as u64)
+    }
+    *u8 end = (out as i64 + m) as *u8
+    *end = 0
+    return m
+}
+
+// Count occurrences of a byte.
+fn count_byte(*u8 s, u8 needle) -> i64 {
+    i64 n = str_length(s)
+    i64 i = 0
+    i64 c = 0
+    while (i < n) {
+        *u8 p = (s as i64 + i) as *u8
+        if (*p == needle) { c = c + 1 }
+        i = i + 1
+    }
+    return c
+}
+
+fn is_alpha_byte(u8 c) -> bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+fn is_digit_byte(u8 c) -> bool {
+    return c >= 48 && c <= 57
+}
+
+fn is_alnum_byte(u8 c) -> bool {
+    return is_alpha_byte(c) || is_digit_byte(c)
+}

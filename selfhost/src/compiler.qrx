@@ -18,7 +18,7 @@ fn is_alpha(u8 c) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
 fn is_digit(u8 c) -> bool { return c >= 48 && c <= 57 }
 fn is_alnum(u8 c) -> bool { return is_alpha(c) || is_digit(c) }
 
-enum K { KEof, KIdent, KInt, KStr, KLParen, KRParen, KLBrace, KRBrace, KSemi, KArrow, KNl, KOther, KEq, KPlus, KMinus, KStar, KSlash, KEqEq, KBangEq, KLt, KGt, KLtEq, KGtEq, KComma, KDot, KColon, KLBrack, KRBrack, KAmp, KPercent, KBang, KQuestion, KAmpAmp, KPipePipe, KFatArrow, KPlusEq, KMinusEq, KStarEq, KSlashEq, KPercentEq, KLArrow }
+enum K { KEof, KIdent, KInt, KStr, KLParen, KRParen, KLBrace, KRBrace, KSemi, KArrow, KNl, KOther, KEq, KPlus, KMinus, KStar, KSlash, KEqEq, KBangEq, KLt, KGt, KLtEq, KGtEq, KComma, KDot, KColon, KLBrack, KRBrack, KAmp, KPercent, KBang, KQuestion, KAmpAmp, KPipe, KPipePipe, KFatArrow, KPlusEq, KMinusEq, KStarEq, KSlashEq, KPercentEq, KLArrow }
 
 struct P {
     *u8 src
@@ -67,6 +67,7 @@ fn k_id(K k) -> i32 {
     if (k == K.KBang) { return 29 }
     if (k == K.KQuestion) { return 30 }
     if (k == K.KAmpAmp) { return 31 }
+    if (k == K.KPipe) { return 40 }
     if (k == K.KPipePipe) { return 32 }
     if (k == K.KFatArrow) { return 33 }
     if (k == K.KPlusEq) { return 34 }
@@ -119,7 +120,7 @@ fn next_tok(*P p) {
     if (c == 91) { adv(p); set_tok(p, K.KLBrack, text, 1, line, col); return }
     if (c == 93) { adv(p); set_tok(p, K.KRBrack, text, 1, line, col); return }
     if (c == 38) { adv(p); if (peek(p) == 38) { adv(p); set_tok(p, K.KAmpAmp, text, 2, line, col); return }; set_tok(p, K.KAmp, text, 1, line, col); return }
-    if (c == 124) { adv(p); if (peek(p) == 124) { adv(p); set_tok(p, K.KPipePipe, text, 2, line, col); return }; set_tok(p, K.KOther, text, 1, line, col); return }
+    if (c == 124) { adv(p); if (peek(p) == 124) { adv(p); set_tok(p, K.KPipePipe, text, 2, line, col); return }; set_tok(p, K.KPipe, text, 1, line, col); return }
     if (c == 61) { adv(p); if (peek(p) == 61) { adv(p); set_tok(p, K.KEqEq, text, 2, line, col); return }; if (peek(p) == 62) { adv(p); set_tok(p, K.KFatArrow, text, 2, line, col); return }; set_tok(p, K.KEq, text, 1, line, col); return }
     if (c == 33) { adv(p); if (peek(p) == 61) { adv(p); set_tok(p, K.KBangEq, text, 2, line, col); return }; set_tok(p, K.KBang, text, 1, line, col); return }
     if (c == 63) { adv(p); set_tok(p, K.KQuestion, text, 1, line, col); return }
@@ -2919,6 +2920,12 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
                 if (is_k(p, K.KRBrace)) { break }
                 i32 pk = 0
                 i64 ival = 0
+                i64 hi = 0
+                bool is_range = false
+                bool inclusive = false
+                bool pat_more = true
+                bool has_next = false
+                i32 fail_l = 0
                 *u8 ename = ""
                 *u8 vname = ""
                 *u8 pty = ""
@@ -2927,68 +2934,115 @@ fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
                 bool foundv = false
                 bool has_bind = false
                 *u8 bindn = ""
-                if (is_k(p, K.KMinus) || is_k(p, K.KInt)) {
-                    bool neg = false
-                    if (eat(p, K.KMinus)) { neg = true }
-                    if (is_k(p, K.KInt)) { ival = tok_int_value(p); next_tok(p) }
-                    if (neg) { ival = 0 - ival }
-                    pk = 0
-                } else if (is_k(p, K.KIdent)) {
-                    *u8 nm = emit_copy_name(p)
-                    next_tok(p)
-                    if (st.str_equal(nm, "_")) {
-                        pk = 1
-                    } else if (is_k(p, K.KDot)) {
-                        next_tok(p)
-                        if (is_k(p, K.KIdent)) {
-                            vname = emit_copy_name(p)
-                            next_tok(p)
-                        }
-                        ename = nm
-                        *i64 tagp = alloc(8) as *i64
-                        *bool hpp = alloc(1) as *bool
-                        *bool fdp = alloc(1) as *bool
-                        pty = enum_variant_lookup(cg->src, cg->src_n, ename, vname, tagp, hpp, fdp)
-                        tagv = *tagp
-                        haspay = *hpp
-                        foundv = *fdp
-                        if (eat(p, K.KLParen)) {
-                            if (is_k(p, K.KIdent)) { bindn = emit_copy_name(p); next_tok(p); has_bind = true }
-                            eat(p, K.KRParen)
-                        }
-                        pk = 2
-                    } else {
-                        pk = 1
-                    }
-                } else {
-                    next_tok(p)
-                    continue
-                }
-                if (!eat(p, K.KFatArrow)) { eat(p, K.KColon) }
                 i32 arm_l = cg_newlbl(cg)
                 i32 next_l = cg_newlbl(cg)
-                if (pk == 1) {
-                    emit_s(out, "  br label %L"); emit_int(out, arm_l as i64); emit_nl(out)
-                } else {
-                    i32 cmp = 0
-                    if (pk == 0) {
-                        i32 av = emit_const_i64(out, cg, ival)
-                        cmp = cg_newtmp(cg)
-                        emit_s(out, "  %t"); emit_int(out, cmp as i64); emit_s(out, " = icmp eq i64 %t"); emit_int(out, mv.t as i64); emit_s(out, ", %t"); emit_int(out, av as i64); emit_nl(out)
-                    } else {
-                        i32 cur = mv.t
-                        if (mv_pay) {
-                            i32 ep = emit_ptr_from_i64(out, cg, mv.t)
-                            i32 tg = cg_newtmp(cg)
-                            emit_s(out, "  %t"); emit_int(out, tg as i64); emit_s(out, " = load i32, ptr %t"); emit_int(out, ep as i64); emit_nl(out)
-                            cur = emit_ext_to_i64(out, cg, tg, "i32", false)
+                while (pat_more) {
+                    pat_more = false
+                    pk = 0
+                    ival = 0
+                    hi = 0
+                    is_range = false
+                    inclusive = false
+                    ename = ""
+                    vname = ""
+                    pty = ""
+                    tagv = 0
+                    haspay = false
+                    foundv = false
+                    has_bind = false
+                    bindn = ""
+                    if (is_k(p, K.KMinus) || is_k(p, K.KInt)) {
+                        bool neg = false
+                        if (eat(p, K.KMinus)) { neg = true }
+                        if (is_k(p, K.KInt)) { ival = tok_int_value(p); next_tok(p) }
+                        if (neg) { ival = 0 - ival }
+                        if (eat(p, K.KDot)) {
+                            if (eat(p, K.KDot)) {
+                                is_range = true
+                                if (eat(p, K.KEq)) { inclusive = true }
+                                bool hneg = false
+                                if (eat(p, K.KMinus)) { hneg = true }
+                                if (is_k(p, K.KInt)) { hi = tok_int_value(p); next_tok(p) }
+                                if (hneg) { hi = 0 - hi }
+                            }
                         }
-                        i32 av = emit_const_i64(out, cg, tagv)
-                        cmp = cg_newtmp(cg)
-                        emit_s(out, "  %t"); emit_int(out, cmp as i64); emit_s(out, " = icmp eq i64 %t"); emit_int(out, cur as i64); emit_s(out, ", %t"); emit_int(out, av as i64); emit_nl(out)
+                        pk = 0
+                    } else if (is_k(p, K.KIdent)) {
+                        *u8 nm = emit_copy_name(p)
+                        next_tok(p)
+                        if (st.str_equal(nm, "_")) {
+                            pk = 1
+                        } else if (is_k(p, K.KDot)) {
+                            next_tok(p)
+                            if (is_k(p, K.KIdent)) {
+                                vname = emit_copy_name(p)
+                                next_tok(p)
+                            }
+                            ename = nm
+                            *i64 tagp = alloc(8) as *i64
+                            *bool hpp = alloc(1) as *bool
+                            *bool fdp = alloc(1) as *bool
+                            pty = enum_variant_lookup(cg->src, cg->src_n, ename, vname, tagp, hpp, fdp)
+                            tagv = *tagp
+                            haspay = *hpp
+                            foundv = *fdp
+                            if (eat(p, K.KLParen)) {
+                                if (is_k(p, K.KIdent)) { bindn = emit_copy_name(p); next_tok(p); has_bind = true }
+                                eat(p, K.KRParen)
+                            }
+                            pk = 2
+                        } else {
+                            pk = 1
+                        }
+                    } else {
+                        next_tok(p)
+                        break
                     }
-                    emit_s(out, "  br i1 %t"); emit_int(out, cmp as i64); emit_s(out, ", label %L"); emit_int(out, arm_l as i64); emit_s(out, ", label %L"); emit_int(out, next_l as i64); emit_nl(out)
+                    has_next = eat(p, K.KPipe)
+                    if (has_next) { skip_nl(p); pat_more = true }
+                    fail_l = next_l
+                    if (has_next) { fail_l = cg_newlbl(cg) }
+                    if (pk == 1) {
+                        emit_s(out, "  br label %L"); emit_int(out, arm_l as i64); emit_nl(out)
+                    } else {
+                        i32 cmp = 0
+                        if (pk == 0) {
+                            if (is_range) {
+                                i32 lo = emit_const_i64(out, cg, ival)
+                                i32 c1 = cg_newtmp(cg)
+                                emit_s(out, "  %t"); emit_int(out, c1 as i64); emit_s(out, " = icmp sge i64 %t"); emit_int(out, mv.t as i64); emit_s(out, ", %t"); emit_int(out, lo as i64); emit_nl(out)
+                                i32 hv = emit_const_i64(out, cg, hi)
+                                i32 c2 = cg_newtmp(cg)
+                                emit_s(out, "  %t"); emit_int(out, c2 as i64)
+                                if (inclusive) { emit_s(out, " = icmp sle i64 %t") } else { emit_s(out, " = icmp slt i64 %t") }
+                                emit_int(out, mv.t as i64); emit_s(out, ", %t"); emit_int(out, hv as i64); emit_nl(out)
+                                cmp = cg_newtmp(cg)
+                                emit_s(out, "  %t"); emit_int(out, cmp as i64); emit_s(out, " = and i1 %t"); emit_int(out, c1 as i64); emit_s(out, ", %t"); emit_int(out, c2 as i64); emit_nl(out)
+                            } else {
+                                i32 av = emit_const_i64(out, cg, ival)
+                                cmp = cg_newtmp(cg)
+                                emit_s(out, "  %t"); emit_int(out, cmp as i64); emit_s(out, " = icmp eq i64 %t"); emit_int(out, mv.t as i64); emit_s(out, ", %t"); emit_int(out, av as i64); emit_nl(out)
+                            }
+                        } else {
+                            i32 cur = mv.t
+                            if (mv_pay) {
+                                i32 ep = emit_ptr_from_i64(out, cg, mv.t)
+                                i32 tg = cg_newtmp(cg)
+                                emit_s(out, "  %t"); emit_int(out, tg as i64); emit_s(out, " = load i32, ptr %t"); emit_int(out, ep as i64); emit_nl(out)
+                                cur = emit_ext_to_i64(out, cg, tg, "i32", false)
+                            }
+                            i32 av = emit_const_i64(out, cg, tagv)
+                            cmp = cg_newtmp(cg)
+                            emit_s(out, "  %t"); emit_int(out, cmp as i64); emit_s(out, " = icmp eq i64 %t"); emit_int(out, cur as i64); emit_s(out, ", %t"); emit_int(out, av as i64); emit_nl(out)
+                        }
+                        emit_s(out, "  br i1 %t"); emit_int(out, cmp as i64); emit_s(out, ", label %L"); emit_int(out, arm_l as i64); emit_s(out, ", label %L"); emit_int(out, fail_l as i64); emit_nl(out)
+                    }
+                    if (has_next) {
+                        emit_s(out, "L"); emit_int(out, fail_l as i64); emit_s(out, ":\n")
+                    }
                 }
+                skip_nl(p)
+                if (!eat(p, K.KFatArrow)) { eat(p, K.KColon) }
                 emit_s(out, "L"); emit_int(out, arm_l as i64); emit_s(out, ":\n")
                 cg_push_scope(cg)
                 if (pk == 2 && has_bind) {
