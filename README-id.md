@@ -35,6 +35,17 @@ cargo install --path .
 qorxc run examples/hello.qrx
 ```
 
+## Compiler self-hosted / instal global
+
+Compiler yang ditulis dengan Qorx di `selfhost/src/compiler.qrx` bisa menggantikan `qorxc` (CLI/driver, package manager, tooling std, std ter-embed). Install global dengan:
+
+```sh
+bash scripts/install-selfhost.sh --prefix "$HOME/.local"
+# memasang $HOME/.local/bin/qorxc dan $HOME/.local/share/qorx/std
+```
+
+Script mendukung `--bootstrap <path>` (atau `QORXC`), `--bindir <dir>`, `--no-std`, dan `--fixed-point` (build ulang compiler dengan dirinya sendiri sebelum dipasang). Setelah `<prefix>/bin` ada di `PATH`, compiler selfhost bisa dipakai sebagai `qorxc` default dari direktori mana pun.
+
 ## Penggunaan
 
 ```sh
@@ -75,6 +86,7 @@ fn main() -> i32 {
 - Stdlib bawaan & tooling modul: `qorxc std list/install/which/paths`, `std/` ter-embed jadi langsung jalan setelah `cargo install`, override `QORX_STD_PATH`, diagnostik modul E201/E202 informatif
 - Generics (M8): fungsi dan struct generic monomorphized (`fn id<T>(T x) -> T`, `struct Box<T> { T value }`), argumen tipe eksplisit (`id<i64>(1)`), dan inferensi dasar
 - Package manager (bootstrap M8): `qorxc new/init/build/run`, manifest `qorx.toml`, dependency path lokal, dependency transitif, dan `qorx.lock`
+- Compiler self-hosted drop-in (M8e): `selfhost/src/compiler.qrx` mengimplementasikan CLI/driver, package manager, resolusi/tooling std (`std list/install/which/paths`, `QORX_STD_PATH`, std ter-embed), dan instal global lewat `scripts/install-selfhost.sh`
 - Dukungan target Windows (bootstrap M8): alias target (`windows`, `windows-arm64`, dll.), penerusan `-target` ke clang, output `.exe`, object COFF freestanding Windows
 - Tambahan stdlib untuk fondasi self-hosting: `std/fs.qrx`, `std/string.qrx`, `std/env.qrx`, `std/path.qrx`, dan `std/buf.qrx` (helper file/string/env/path/byte-buffer)
 - `print`, `println`, dan interpolasi `{name}`
@@ -89,7 +101,7 @@ fn main() -> i32 {
 - [x] M5 (bootstrap): `--freestanding`, volatile, atomics, asm; kernel ELF bisa dibangun (siap QEMU)
 - [x] M6 (bootstrap): `net` (UDP via extern C), `thread` (pthread), SIMD (`core/simd` Vec4/dot), `alloc` (malloc/free)
 - [x] M7: bundled std/module resolution, auto-install tooling (`qorxc std list/install/which/paths`), informative module errors
-- [~] M8: generics (selesai), package manager bootstrap (selesai), target Windows bootstrap (selesai), self-hosting dipecah jadi M8d1-M8d5 (fondasi mulai; compiler masih Rust)
+- [x] M8: generics, package manager bootstrap, target Windows bootstrap, self-hosting M8d1-M8d5 bootstrap selesai, dan M8e compiler selfhost drop-in/instal global (CLI/driver, package manager, tooling std/std ter-embed, installer)
 - [ ] M9-M10 (Fase 4): keamanan memori tanpa mengorbankan performa dan tanpa GC — ownership + batas `unsafe`, lalu referensi aman/lifetime/borrow checker
 
 ## Belum ada

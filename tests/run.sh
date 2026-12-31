@@ -2544,6 +2544,221 @@ hs_e2_root_out="$(env QORX_PKG_ROOTS="$hs_e2_roots" "$tmpdir/qorxselfc" run "$hs
 assert_eq "selfhost E2 QORX_PKG_ROOTS resolution" "42" "$hs_e2_root_out"
 pass "selfhost E2 package manager parity"
 
+echo "== selfhost std resolution/tooling parity (M8e-E3) =="
+# M8e-E3: std list/which/paths/install, QORX_STD_PATH override, executable-
+# relative std layout, bundled std without disk files, and module diagnostics.
+hs_e3_list="$("$tmpdir/qorxselfc" std list 2>&1)"
+echo "$hs_e3_list" | grep -q "Bundled standard modules:" || fail "selfhost E3 std list heading"
+for hs_e3_key in alloc buf core/simd env fs map net path process string vec; do
+  echo "$hs_e3_list" | grep -q "  $hs_e3_key" || fail "selfhost E3 std list missing $hs_e3_key"
+done
+
+hs_e3_which="$(QORX_STD_PATH="" "$tmpdir/qorxselfc" std which process 2>&1)"
+assert_eq "selfhost E3 std which embedded" "<std>/process.qrx" "$hs_e3_which"
+hs_e3_which_simd="$(QORX_STD_PATH="" "$tmpdir/qorxselfc" std which core/simd 2>&1)"
+assert_eq "selfhost E3 std which nested embedded" "<std>/core/simd.qrx" "$hs_e3_which_simd"
+hs_e3_which_angle="$(QORX_STD_PATH="" "$tmpdir/qorxselfc" std which ' <process> ' 2>&1)"
+assert_eq "selfhost E3 std which trims angle brackets" "<std>/process.qrx" "$hs_e3_which_angle"
+hs_e3_which_builtin="$("$tmpdir/qorxselfc" std which io 2>&1)"
+assert_eq "selfhost E3 std which builtin" "builtin" "$hs_e3_which_builtin"
+
+set +e
+QORX_STD_PATH="" "$tmpdir/qorxselfc" std which >"$tmpdir/hs_e3_which_missing.out" 2>"$tmpdir/hs_e3_which_missing.err"
+hs_e3_code=$?
+set -e
+[ "$hs_e3_code" -ne 0 ] || fail "selfhost E3 std which missing name should fail"
+grep -q "missing module name" "$tmpdir/hs_e3_which_missing.err" || fail "selfhost E3 std which missing name diagnostic"
+
+set +e
+QORX_STD_PATH="" "$tmpdir/qorxselfc" std which process extra >"$tmpdir/hs_e3_which_extra.out" 2>"$tmpdir/hs_e3_which_extra.err"
+hs_e3_code=$?
+set -e
+[ "$hs_e3_code" -ne 0 ] || fail "selfhost E3 std which extra arg should fail"
+grep -q "unexpected argument: extra" "$tmpdir/hs_e3_which_extra.err" || fail "selfhost E3 std which extra arg diagnostic"
+
+mkdir -p "$tmpdir/hs_e3_dir_a"
+hs_e3_paths="$(QORX_STD_PATH="$tmpdir/hs_e3_dir_a:$tmpdir/hs_e3_dir_b" "$tmpdir/qorxselfc" std paths 2>&1)"
+echo "$hs_e3_paths" | grep -q "QORX_STD_PATH override is active:" || fail "selfhost E3 std paths override heading"
+echo "$hs_e3_paths" | grep -q "  $tmpdir/hs_e3_dir_a \[exists\]" || fail "selfhost E3 std paths existing dir"
+echo "$hs_e3_paths" | grep -q "  $tmpdir/hs_e3_dir_b \[missing\]" || fail "selfhost E3 std paths missing dir"
+hs_e3_paths_empty="$(QORX_STD_PATH="" "$tmpdir/qorxselfc" std paths 2>&1)"
+echo "$hs_e3_paths_empty" | grep -q "QORX_STD_PATH override is active:" || fail "selfhost E3 std paths empty override heading"
+echo "$hs_e3_paths_empty" | grep -q "no filesystem directories; bundled std still available" || fail "selfhost E3 std paths empty override note"
+
+hs_e3_prefix="$tmpdir/hs_e3_prefix"
+hs_e3_install="$("$tmpdir/qorxselfc" std install --prefix "$hs_e3_prefix" 2>&1)"
+echo "$hs_e3_install" | grep -q "installed 11 std modules to $hs_e3_prefix/share/qorx/std" || fail "selfhost E3 std install --prefix output"
+[ -f "$hs_e3_prefix/share/qorx/std/process.qrx" ] || fail "selfhost E3 std install process.qrx"
+[ -f "$hs_e3_prefix/share/qorx/std/core/simd.qrx" ] || fail "selfhost E3 std install core/simd.qrx"
+
+hs_e3_xdg="$tmpdir/hs_e3_xdg"
+hs_e3_home="$tmpdir/hs_e3_home"
+mkdir -p "$hs_e3_home"
+hs_e3_install_user="$(XDG_DATA_HOME="$hs_e3_xdg" HOME="$hs_e3_home" "$tmpdir/qorxselfc" std install --user 2>&1)"
+echo "$hs_e3_install_user" | grep -q "installed 11 std modules to $hs_e3_xdg/qorx/std" || fail "selfhost E3 std install --user output"
+[ -f "$hs_e3_xdg/qorx/std/process.qrx" ] || fail "selfhost E3 std install --user process.qrx"
+hs_e3_install_home="$(env -u XDG_DATA_HOME HOME="$hs_e3_home" "$tmpdir/qorxselfc" std install --user 2>&1)"
+echo "$hs_e3_install_home" | grep -q "installed 11 std modules to $hs_e3_home/.local/share/qorx/std" || fail "selfhost E3 std install HOME fallback output"
+[ -f "$hs_e3_home/.local/share/qorx/std/process.qrx" ] || fail "selfhost E3 std install HOME fallback file"
+
+set +e
+"$tmpdir/qorxselfc" std install --bogus >"$tmpdir/hs_e3_inst_bogus.out" 2>"$tmpdir/hs_e3_inst_bogus.err"
+hs_e3_code=$?
+set -e
+[ "$hs_e3_code" -ne 0 ] || fail "selfhost E3 std install unknown option should fail"
+grep -q "unknown option for \`std install\`: --bogus" "$tmpdir/hs_e3_inst_bogus.err" || fail "selfhost E3 std install unknown option diagnostic"
+
+set +e
+"$tmpdir/qorxselfc" std install --prefix >"$tmpdir/hs_e3_inst_pmiss.out" 2>"$tmpdir/hs_e3_inst_pmiss.err"
+hs_e3_code=$?
+set -e
+[ "$hs_e3_code" -ne 0 ] || fail "selfhost E3 std install missing prefix value should fail"
+grep -q "missing value for \`--prefix\`" "$tmpdir/hs_e3_inst_pmiss.err" || fail "selfhost E3 std install missing prefix diagnostic"
+
+set +e
+"$tmpdir/qorxselfc" std install --user --system >"$tmpdir/hs_e3_inst_conflict.out" 2>"$tmpdir/hs_e3_inst_conflict.err"
+hs_e3_code=$?
+set -e
+[ "$hs_e3_code" -ne 0 ] || fail "selfhost E3 std install conflicting options should fail"
+grep -q "choose only one of \`--user\`, \`--system\`, or \`--prefix <dir>\`" "$tmpdir/hs_e3_inst_conflict.err" || fail "selfhost E3 std install conflict diagnostic"
+
+# Executable-relative installed layout: <prefix>/bin/qorxc finds
+# <prefix>/share/qorx/std from any working directory.
+mkdir -p "$hs_e3_prefix/bin" "$tmpdir/hs_e3_cwd"
+cp "$tmpdir/qorxselfc" "$hs_e3_prefix/bin/qorxc"
+hs_e3_layout_which="$(cd "$tmpdir/hs_e3_cwd" && env -u QORX_STD_PATH HOME="$hs_e3_home" XDG_DATA_HOME="$hs_e3_xdg" "$hs_e3_prefix/bin/qorxc" std which process 2>&1)"
+assert_eq "selfhost E3 exe-relative std layout" "$hs_e3_prefix/bin/../share/qorx/std/process.qrx" "$hs_e3_layout_which"
+
+# QORX_STD_PATH override can add local modules from another directory.
+mkdir -p "$tmpdir/hs_e3_custom"
+cat > "$tmpdir/hs_e3_custom/custommod.qrx" << 'Q'
+fn custom_answer() -> i32 {
+    return 88
+}
+Q
+cat > "$tmpdir/hs_e3_custom_use.qrx" << 'Q'
+#using <custommod> as cm
+
+fn main() -> i32 {
+    println cm.custom_answer()
+    return 0
+}
+Q
+hs_e3_custom_out="$(QORX_STD_PATH="$tmpdir/hs_e3_custom" "$tmpdir/qorxselfc" run "$tmpdir/hs_e3_custom_use.qrx" -o "$tmpdir/hs_e3_custom_use" 2>&1)"
+assert_eq "selfhost E3 QORX_STD_PATH module" "88" "$hs_e3_custom_out"
+hs_e3_custom_which="$(QORX_STD_PATH="$tmpdir/hs_e3_custom" "$tmpdir/qorxselfc" std which custommod 2>&1)"
+assert_eq "selfhost E3 std which QORX_STD_PATH" "$tmpdir/hs_e3_custom/custommod.qrx" "$hs_e3_custom_which"
+
+# Isolated binary with no std/ near cwd: embedded std modules compile and run.
+hs_e3_iso="$tmpdir/hs_e3_iso"
+hs_e3_work="$tmpdir/hs_e3_work"
+mkdir -p "$hs_e3_iso" "$hs_e3_work"
+cp "$tmpdir/qorxselfc" "$hs_e3_iso/qorxc"
+cat > "$hs_e3_work/embedded_std.qrx" << 'Q'
+#using <process> as process
+#using <string> as st
+#using <core/simd> as simd
+#using <map> as map
+
+fn main() -> i32 {
+    println process.run("true")
+    println st.str_length("qorx")
+    simd.Vec4 a = simd.vec4(1, 2, 3, 4)
+    println simd.dot(a, a)
+    map.StrMapI64 mp = map.sm_new()
+    mp = map.sm_set(mp, "k", 9)
+    bool ok = false
+    println map.sm_get(mp, "k", &ok)
+    map.sm_free(mp)
+    return 0
+}
+Q
+hs_e3_embedded_out="$(cd "$hs_e3_work" && env -u QORX_STD_PATH QORX_STD_PATH="" HOME="$tmpdir/hs_e3_empty_home" XDG_DATA_HOME="$tmpdir/hs_e3_empty_xdg" "$hs_e3_iso/qorxc" run embedded_std.qrx -o "$hs_e3_work/embedded_std" 2>&1)"
+assert_eq "selfhost E3 isolated bundled std compile" "$(printf '0\n4\n30\n9')" "$hs_e3_embedded_out"
+
+cat > "$hs_e3_work/missing_mod.qrx" << 'Q'
+#using <no_such_module> as m
+
+fn main() -> i32 {
+    return 0
+}
+Q
+set +e
+(cd "$hs_e3_work" && env -u QORX_STD_PATH QORX_STD_PATH="" HOME="$tmpdir/hs_e3_empty_home" XDG_DATA_HOME="$tmpdir/hs_e3_empty_xdg" "$hs_e3_iso/qorxc" run missing_mod.qrx) >"$tmpdir/hs_e3_missing.out" 2>"$tmpdir/hs_e3_missing.err"
+hs_e3_code=$?
+set -e
+[ "$hs_e3_code" -ne 0 ] || fail "selfhost E3 missing module should fail"
+grep -q "E201" "$tmpdir/hs_e3_missing.err" || fail "selfhost E3 missing module reports E201"
+grep -q "module \`no_such_module\` not found" "$tmpdir/hs_e3_missing.err" || fail "selfhost E3 missing module names module"
+grep -q "Bundled modules:" "$tmpdir/hs_e3_missing.err" || fail "selfhost E3 missing module lists bundled modules"
+grep -q "qorxc std list" "$tmpdir/hs_e3_missing.err" || fail "selfhost E3 missing module hints std list"
+grep -q "QORX_STD_PATH" "$tmpdir/hs_e3_missing.err" || fail "selfhost E3 missing module hints QORX_STD_PATH"
+
+cat > "$hs_e3_work/missing_item.qrx" << 'Q'
+#from <process> using { not_a_symbol }
+
+fn main() -> i32 {
+    return 0
+}
+Q
+set +e
+(cd "$hs_e3_work" && env -u QORX_STD_PATH QORX_STD_PATH="" HOME="$tmpdir/hs_e3_empty_home" XDG_DATA_HOME="$tmpdir/hs_e3_empty_xdg" "$hs_e3_iso/qorxc" run missing_item.qrx) >"$tmpdir/hs_e3_item.out" 2>"$tmpdir/hs_e3_item.err"
+hs_e3_code=$?
+set -e
+[ "$hs_e3_code" -ne 0 ] || fail "selfhost E3 missing export should fail"
+grep -q "E202" "$tmpdir/hs_e3_item.err" || fail "selfhost E3 missing export reports E202"
+grep -q "not_a_symbol" "$tmpdir/hs_e3_item.err" || fail "selfhost E3 missing export names symbol"
+grep -q "available items" "$tmpdir/hs_e3_item.err" || fail "selfhost E3 missing export lists available items"
+pass "selfhost E3 std resolution/tooling parity"
+
+echo "== selfhost global install/drop-in packaging (M8e-E4) =="
+# M8e-E4: install the selfhost compiler as a global `qorxc` with std layout,
+# then use it as the default compiler from unrelated directories/packages.
+bash "$ROOT/scripts/install-selfhost.sh" --help >"$tmpdir/hs_e4_help.out" 2>&1
+grep -q -- "--prefix" "$tmpdir/hs_e4_help.out" || fail "selfhost E4 installer help"
+hs_e4_prefix="$tmpdir/hs_e4_prefix"
+hs_e4_install="$(QORXC="$QORXC" bash "$ROOT/scripts/install-selfhost.sh" --prefix "$hs_e4_prefix" 2>&1)"
+echo "$hs_e4_install" | grep -q "installed qorxc (selfhost) to $hs_e4_prefix/bin/qorxc" || fail "selfhost E4 installer binary output"
+[ -x "$hs_e4_prefix/bin/qorxc" ] || fail "selfhost E4 installed binary"
+[ -f "$hs_e4_prefix/share/qorx/std/process.qrx" ] || fail "selfhost E4 installed std process.qrx"
+[ -f "$hs_e4_prefix/share/qorx/std/core/simd.qrx" ] || fail "selfhost E4 installed std core/simd.qrx"
+assert_eq "selfhost E4 installed version" "qorxc 0.2.0" "$("$hs_e4_prefix/bin/qorxc" --version 2>&1)"
+
+hs_e4_work="$tmpdir/hs_e4_work"
+hs_e4_home="$tmpdir/hs_e4_home"
+hs_e4_xdg="$tmpdir/hs_e4_xdg"
+mkdir -p "$hs_e4_work" "$hs_e4_home"
+hs_e4_which="$(cd "$hs_e4_work" && env -u QORX_STD_PATH HOME="$hs_e4_home" XDG_DATA_HOME="$hs_e4_xdg" "$hs_e4_prefix/bin/qorxc" std which process 2>&1)"
+assert_eq "selfhost E4 installed std layout" "$hs_e4_prefix/bin/../share/qorx/std/process.qrx" "$hs_e4_which"
+cat > "$hs_e4_work/hello.qrx" << 'Q'
+#using <process> as process
+#using <string> as st
+
+fn main() -> i32 {
+    println st.str_length("qorx")
+    println process.run("true")
+    return 0
+}
+Q
+hs_e4_hello="$(cd "$hs_e4_work" && env -u QORX_STD_PATH PATH="$hs_e4_prefix/bin:$PATH" HOME="$hs_e4_home" XDG_DATA_HOME="$hs_e4_xdg" qorxc run hello.qrx -o "$hs_e4_work/hello" 2>&1)"
+assert_eq "selfhost E4 drop-in compile from any cwd" "$(printf '4\n0')" "$hs_e4_hello"
+
+(cd "$hs_e4_work" && env -u QORX_STD_PATH PATH="$hs_e4_prefix/bin:$PATH" HOME="$hs_e4_home" XDG_DATA_HOME="$hs_e4_xdg" qorxc new app >/dev/null)
+cat > "$hs_e4_work/app/src/main.qrx" << 'Q'
+#using <string> as st
+#using <process> as process
+
+fn main() -> i32 {
+    println st.str_length("qorx")
+    println process.run("true")
+    return 0
+}
+Q
+hs_e4_pkg="$(cd "$hs_e4_work/app" && env -u QORX_STD_PATH PATH="$hs_e4_prefix/bin:$PATH" HOME="$hs_e4_home" XDG_DATA_HOME="$hs_e4_xdg" qorxc run 2>&1)"
+assert_eq "selfhost E4 drop-in package run" "$(printf '4\n0')" "$hs_e4_pkg"
+[ -f "$hs_e4_work/app/qorx.lock" ] || fail "selfhost E4 package lockfile"
+pass "selfhost E4 global install/drop-in packaging"
+
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
   cargo test --quiet -- --nocapture >/dev/null

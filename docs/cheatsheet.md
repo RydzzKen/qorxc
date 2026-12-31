@@ -469,6 +469,16 @@ Current limits:
 - Local path dependencies only (no registry/version solver).
 - Simple TOML subset parser for `qorx.toml`.
 
+## Self-hosted compiler and global install (M8e)
+
+```sh
+bash scripts/install-selfhost.sh --prefix "$HOME/.local"
+# -> $HOME/.local/bin/qorxc
+# -> $HOME/.local/share/qorx/std
+```
+
+The Qorx-written compiler in `selfhost/src/compiler.qrx` is a drop-in `qorxc` with CLI/driver parity, the package manager, `std list/install/which/paths`, `QORX_STD_PATH` support (override replaces default filesystem search), executable-relative std layout search (`<prefix>/bin/qorxc` finds `<prefix>/share/qorx/std`), and embedded std (`selfhost/src/std_bundle.qrx`, generated from `std/` by `scripts/gen-selfhost-std-bundle.py`). The install script supports `--bootstrap <path>`/`QORXC`, `--bindir <dir>`, `--no-std`, and `--fixed-point` (rebuild with itself before installing).
+
 ## FS / String / Env / Path / Buffer std (M8d1 foundations)
 
 ```qorx

@@ -56,7 +56,7 @@ M4 includes local module loading (`#using "./file.qrx"`), namespace/alias module
 | M8d3 | Self-hosted frontend prototype | Lexer + parser written in Qorx can parse a compiler subset and emit diagnostics/AST dumps | `[x]` |
 | M8d4 | Self-hosted codegen/driver bootstrap | Qorx-written compiler subset can emit LLVM IR and drive clang for simple programs | `[x]` bootstrap |
 | M8d5 | Full self-host | Qorx-written compiler can build the current compiler and pass the test suite | `[x]` bootstrap (A-F5 done) |
-| M8e | Self-host compiler drop-in and global install (split E1-E4) | Self-hosted compiler reaches CLI/workflow parity for applicable `qorxc` use cases, can compile/run Qorx projects from any directory, and is installable as a global default compiler | `[~]` bootstrap (E1-E2 done) |
+| M8e | Self-host compiler drop-in and global install (split E1-E4) | Self-hosted compiler reaches CLI/workflow parity for applicable `qorxc` use cases, can compile/run Qorx projects from any directory, and is installable as a global default compiler | `[x]` bootstrap (E1-E4 done) |
 
 M6 bootstrap ships `std/net.qrx`, `std/alloc.qrx`, `std/core/simd.qrx`, and `std/process.qrx` with examples. APIs may become method-based/lower-level later.
 
@@ -111,11 +111,13 @@ M8d (self-hosting) is split into stages:
 - M8e split (self-host compiler drop-in and global install):
   - [x] **M8e-E1**: CLI/driver parity in the selfhost compiler (option validation, command dispatch, help/version, output defaults and extension checks, exit-code and direct file compile/run behavior, env fallback).
   - [x] **M8e-E2**: package manager in Qorx (minimal `qorx.toml` parser, transitive path dependencies, cycle/duplicate-path checks, deterministic `qorx.lock`, `new`/`init`/`build`/`run`, `--manifest-path` from any directory, package-root module resolution via `QORX_PKG_ROOTS`).
-  - [ ] **M8e-E3**: std resolution/tooling parity (`std list/install/which/paths`, `QORX_STD_PATH`, search from any cwd and bundled layout).
-  - [ ] **M8e-E4**: global install/drop-in packaging.
+  - [x] **M8e-E3**: std resolution/tooling parity (`std list/install/which/paths`, `QORX_STD_PATH`, search from any cwd and bundled layout).
+  - [x] **M8e-E4**: global install/drop-in packaging.
 - M8e notes:
   - E1: `selfhost/src/compiler.qrx` now reads `/proc/self/cmdline` and validates options like `qorxc` (`--help`, `--version`, `-o`, `--target`, `--freestanding`, `--emit-llvm`, `--release`, `--strip`), reports missing/unknown options and wrong file extensions on stderr with nonzero exits, derives host target triples from `clang -dumpmachine`, preserves `QORX_SELFHOST_INPUT`/`QORX_SELFHOST_OUT` fallback for existing tests, propagates program exit codes, and chooses default outputs (`.o` freestanding, `.exe` Windows, base name otherwise).
   - E2: the selfhost compiler now implements the package manager in Qorx: `qorxc new/init/build/run`, inline-table and `[dependencies.<name>]` path manifests, transitive path dependency plans, dependency name/path/cycle validation, lockfile writing, package builds to `build/<name>`, `--release`/`--strip`/`--target`/`--manifest-path`, argument passthrough after `--`, and `<package>`/`<package/module>` resolution from `QORX_PKG_ROOTS`.
+  - E3: the selfhost compiler embeds a generated std bundle (`scripts/gen-selfhost-std-bundle.py` -> `selfhost/src/std_bundle.qrx`), implements `std list/install/which/paths` plus `install-std`/`--help-std`, honors `QORX_STD_PATH` (override replaces default filesystem search), searches base/cwd/executable-relative (`std`, `../std`, `../../std`, `../share/qorx/std`, `../lib/qorx/std`), XDG/HOME, and system std directories, and emits informative `E201`/`E202` diagnostics on stderr with searched paths, bundled modules, and hints.
+  - E4: `scripts/install-selfhost.sh` builds the selfhost compiler with a bootstrap `qorxc` (or `QORXC`/`--bootstrap`), installs it as `<prefix>/bin/qorxc` (default `$HOME/.local`), writes std to `<prefix>/share/qorx/std` by default, supports `--bindir`, `--no-std`, and `--fixed-point`, and works as a drop-in global compiler from any directory with the executable-relative std layout and embedded std.
 
 ## Phase 4 — Memory safety and ownership (planned)
 

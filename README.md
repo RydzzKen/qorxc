@@ -35,6 +35,17 @@ cargo install --path .
 qorxc run examples/hello.qrx
 ```
 
+## Self-hosted compiler / global install
+
+The Qorx-written compiler at `selfhost/src/compiler.qrx` is a drop-in `qorxc` (CLI/driver, package manager, std tooling, embedded std). Install it globally with:
+
+```sh
+bash scripts/install-selfhost.sh --prefix "$HOME/.local"
+# installs $HOME/.local/bin/qorxc and $HOME/.local/share/qorx/std
+```
+
+The script accepts `--bootstrap <path>` (or `QORXC`), `--bindir <dir>`, `--no-std`, and `--fixed-point` (rebuild the compiler with itself before installing). Once `<prefix>/bin` is on `PATH`, the selfhost compiler works as the default `qorxc` from any directory.
+
 ## Usage
 
 ```sh
@@ -82,6 +93,7 @@ fn main() -> i32 {
 - Bundled stdlib & module tooling: `qorxc std list/install/which/paths`, embedded `std/` works after `cargo install`, `QORX_STD_PATH` override, informative E201/E202 module diagnostics
 - Generics (M8): monomorphized generic functions and structs (`fn id<T>(T x) -> T`, `struct Box<T> { T value }`), explicit type args (`id<i64>(1)`), and basic inference
 - Package manager (M8 bootstrap): `qorxc new/init/build/run`, `qorx.toml` manifest, local path dependencies, transitive deps, and `qorx.lock`
+- Self-hosted drop-in compiler (M8e): `selfhost/src/compiler.qrx` implements CLI/driver, package manager, std resolution/tooling (`std list/install/which/paths`, `QORX_STD_PATH`, embedded std), and global install via `scripts/install-selfhost.sh`
 - Windows target support (M8 bootstrap): target aliases (`windows`, `windows-arm64`, etc.), clang `-target` forwarding, `.exe` output, freestanding Windows COFF objects
 - Stdlib additions for self-hosting foundations: `std/fs.qrx`, `std/string.qrx`, `std/env.qrx`, `std/path.qrx`, and `std/buf.qrx` (file/string/env/path/byte-buffer helpers)
 - `print`, `println`, and `{name}` interpolation
@@ -96,7 +108,7 @@ fn main() -> i32 {
 - [x] M5 (bootstrap): `--freestanding`, volatile, atomics, asm; kernel ELF builds (QEMU-ready)
 - [x] M6 (bootstrap): `net` (UDP via extern C), `thread` (pthread), SIMD (`core/simd` Vec4/dot), `alloc` (malloc/free)
 - [x] M7: bundled std/module resolution, auto-install tooling (`qorxc std list/install/which/paths`), informative module errors
-- [~] M8: generics (done), package manager bootstrap (done), Windows target bootstrap (done), self-hosting M8d1-M8d5 bootstrap complete; M8e drop-in underway (E1 CLI/driver and E2 package manager in Qorx done; E3 std tooling and E4 global install pending)
+- [x] M8: generics, package manager bootstrap, Windows target bootstrap, self-hosting M8d1-M8d5 bootstrap complete, and M8e selfhost drop-in/global install (CLI/driver, package manager, std tooling/embedded std, installer)
 - [ ] M9-M10 (Phase 4): memory safety without GC/performance loss — ownership + `unsafe` boundary, then safe references/lifetimes/borrow checking
 
 ## Not yet

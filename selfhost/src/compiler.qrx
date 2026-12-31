@@ -1,6 +1,7 @@
 #using <string> as st
 #using <env> as env
 #using <alloc>
+#using "./std_bundle.qrx"
 
 extern "C" {
     fn fopen(*u8 path, *u8 mode) -> *u8
@@ -19,6 +20,7 @@ extern "C" {
     fn closedir(*u8 dir) -> i32
     fn popen(*u8 cmd, *u8 mode) -> *u8
     fn pclose(*u8 f) -> i32
+    fn readlink(*u8 path, *u8 buf, i64 bufsiz) -> i64
 }
 
 fn is_alpha(u8 c) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
@@ -4312,8 +4314,58 @@ fn m8_path_exists(*u8 p) -> bool {
     fclose(f)
     return true
 }
+
+// ---- M8e-E3: bundled std helpers ----
+
+fn m8e_std_find_key(*u8 key) -> i64 {
+    i64 n = m8e_std_bundle_count()
+    i64 i = 0
+    while (i < n) {
+        if (st.str_equal(m8e_std_bundle_key(i), key)) { return i }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn m8e_std_find_rel(*u8 rel) -> i64 {
+    i64 n = m8e_std_bundle_count()
+    i64 i = 0
+    while (i < n) {
+        if (st.str_equal(m8e_std_bundle_rel(i), rel)) { return i }
+        i = i + 1
+    }
+    return 0 - 1
+}
+
+fn m8e_std_available_list() -> *u8 {
+    *u8 out = alloc(4096)
+    *out = 0
+    *i64 len = alloc(8) as *i64
+    *len = 0
+    i64 n = m8e_std_bundle_count()
+    i64 i = 0
+    while (i < n) {
+        if (i > 0) { buf_add(out, len, ", ") }
+        buf_add(out, len, m8e_std_bundle_key(i))
+        i = i + 1
+    }
+    return out
+}
+
+fn m8e_std_read_embedded(*u8 path, *i64 out_n) -> *u8 {
+    if (!st.starts_with(path, "<std>/")) { return 0 as *u8 }
+    *u8 rel = str_sub(path, 6)
+    i64 idx = m8e_std_find_rel(rel)
+    if (idx < 0) { return 0 as *u8 }
+    *u8 src = m8e_std_bundle_src(idx)
+    *out_n = st.str_length(src)
+    return src
+}
+
 fn m8_read_file(*u8 path, *i64 out_n) -> *u8 {
     *out_n = 0
+    *u8 emb = m8e_std_read_embedded(path, out_n)
+    if (emb != 0 as *u8) { return emb }
     *u8 f = fopen(path, "rb")
     if (f == 0 as *u8) { return 0 as *u8 }
     fseek(f, 0, 2)
@@ -4413,7 +4465,6 @@ fn m8_is_local_module(*u8 path, i32 is_angle) -> bool {
         if (*p0 == 46 && *p1 == 46) { return true }
     }
     if (n >= 1) { *u8 pf = path as *u8; if (*pf == 47) { return true } }
-    if (m8_str_has_slash(path)) { return true }
     return false
 }
 fn m8_is_builtin_module(*u8 path) -> bool {
@@ -4456,35 +4507,148 @@ fn m8_seen_add(*M8Loader ld, *u8 key) {
     *e = 0
 }
 
-fn m8_resolve_std(*u8 path, *u8 base) -> *u8 {
-    *u8 p_qrx = str_cat2(path, ".qrx")
-    *u8 p_mod = m8_path_join(path, "mod.qrx")
+fn m8e_std_is_dir(*u8 p) -> bool {
+    *u8 d = opendir(p)
+    if (d == 0 as *u8) { return false }
+    closedir(d)
+    return true
+}
 
-    *u8 c1 = m8_path_join(m8_path_join(base, "std"), p_qrx)
-    if (m8_path_exists(c1)) { return c1 }
-    *u8 c2 = m8_path_join(m8_path_join(base, "std"), p_mod)
-    if (m8_path_exists(c2)) { return c2 }
-    *u8 c3 = m8_path_join("std", p_qrx)
-    if (m8_path_exists(c3)) { return c3 }
-    *u8 c4 = m8_path_join("std", p_mod)
-    if (m8_path_exists(c4)) { return c4 }
+fn m8e_std_cwd() -> *u8 {
+    *u8 buf = alloc(4096)
+    *u8 r = getcwd(buf, 4096)
+    if (r == 0 as *u8) { *buf = 0 }
+    return buf
+}
 
+fn m8e_std_exe_path() -> *u8 {
+    *u8 buf = alloc(4096)
+    i64 n = readlink("/proc/self/exe", buf, 4095)
+    if (n <= 0) { return 0 as *u8 }
+    *u8 endp = (buf as i64 + n) as *u8
+    *endp = 0
+    return buf
+}
+
+fn m8e_std_push_dir(*i64 dirs, i64 n, *u8 p) -> i64 {
+    if (p == 0 as *u8) { return n }
+    if (st.str_length(p) == 0) { return n }
+    i64 i = 0
+    while (i < n) {
+        *u8 old = dirs[i] as *u8
+        if (st.str_equal(old, p)) { return n }
+        i = i + 1
+    }
+    if (n < 64) {
+        dirs[n] = p as i64
+        return n + 1
+    }
+    return n
+}
+
+fn m8e_std_search_dirs(*u8 base, *i64 dirs) -> i64 {
+    i64 n = 0
     *u8 sp = env.get("QORX_STD_PATH")
     if (sp != 0 as *u8) {
         i64 sn = st.str_length(sp)
         i64 i = 0
         while (i <= sn) {
             i64 s = i
-            while (i < sn) { *u8 q = (sp as i64 + i) as *u8; if (*q == 58) { break } else { i = i + 1 } }
+            while (i < sn) {
+                *u8 q = (sp as i64 + i) as *u8
+                if (*q == 58) { break }
+                i = i + 1
+            }
             if (i > s) {
                 *u8 dir = str_copy_n((sp as i64 + s) as *u8, i - s)
-                *u8 d1 = m8_path_join(dir, p_qrx)
-                if (m8_path_exists(d1)) { return d1 }
-                *u8 d2 = m8_path_join(dir, p_mod)
-                if (m8_path_exists(d2)) { return d2 }
+                n = m8e_std_push_dir(dirs, n, dir)
             }
+            if (i >= sn) { break }
             i = i + 1
         }
+        return n
+    }
+
+    n = m8e_std_push_dir(dirs, n, m8_path_join(base, "std"))
+    *u8 cwd = m8e_std_cwd()
+    if (st.str_length(cwd) > 0) {
+        n = m8e_std_push_dir(dirs, n, m8_path_join(cwd, "std"))
+    }
+    *u8 exe = m8e_std_exe_path()
+    if (exe != 0 as *u8) {
+        *u8 edir = m8_path_dirname(exe)
+        n = m8e_std_push_dir(dirs, n, m8_path_join(edir, "std"))
+        n = m8e_std_push_dir(dirs, n, m8_path_join(edir, "../std"))
+        n = m8e_std_push_dir(dirs, n, m8_path_join(edir, "../../std"))
+        n = m8e_std_push_dir(dirs, n, m8_path_join(edir, "../share/qorx/std"))
+        n = m8e_std_push_dir(dirs, n, m8_path_join(edir, "../lib/qorx/std"))
+    }
+    *u8 xdg = env.get("XDG_DATA_HOME")
+    if (xdg != 0 as *u8) {
+        if (st.str_length(xdg) > 0) {
+            *u8 xdir = m8_path_join(m8_path_join(xdg, "qorx"), "std")
+            n = m8e_std_push_dir(dirs, n, xdir)
+        }
+    }
+    *u8 home = env.get("HOME")
+    if (home != 0 as *u8) {
+        if (st.str_length(home) > 0) {
+            *u8 hdir = m8_path_join(m8_path_join(m8_path_join(home, ".local"), "share"), "qorx/std")
+            n = m8e_std_push_dir(dirs, n, hdir)
+        }
+    }
+    n = m8e_std_push_dir(dirs, n, "/usr/local/share/qorx/std")
+    n = m8e_std_push_dir(dirs, n, "/usr/share/qorx/std")
+    return n
+}
+
+fn m8e_std_try_dirs(*u8 path, *i64 dirs, i64 n) -> *u8 {
+    *u8 p_qrx = str_cat2(path, ".qrx")
+    *u8 p_mod = m8_path_join(path, "mod.qrx")
+    i64 i = 0
+    while (i < n) {
+        *u8 dir = dirs[i] as *u8
+        *u8 d1 = m8_path_join(dir, p_qrx)
+        if (m8_path_exists(d1)) { return d1 }
+        *u8 d2 = m8_path_join(dir, p_mod)
+        if (m8_path_exists(d2)) { return d2 }
+        i = i + 1
+    }
+    return 0 as *u8
+}
+
+fn m8e_std_searched_desc(*u8 path, *u8 base) -> *u8 {
+    *i64 dirs = alloc(8 * 64) as *i64
+    i64 n = m8e_std_search_dirs(base, dirs)
+    if (n == 0) {
+        return str_dup2("no filesystem directories (QORX_STD_PATH is set to an empty path); bundled std was checked")
+    }
+    *u8 out = alloc(32768)
+    *out = 0
+    *i64 len = alloc(8) as *i64
+    *len = 0
+    *u8 p_qrx = str_cat2(path, ".qrx")
+    *u8 p_mod = m8_path_join(path, "mod.qrx")
+    i64 i = 0
+    while (i < n) {
+        *u8 dir = dirs[i] as *u8
+        if (i > 0) { buf_add(out, len, ", ") }
+        buf_add(out, len, m8_path_join(dir, p_qrx))
+        buf_add(out, len, ", ")
+        buf_add(out, len, m8_path_join(dir, p_mod))
+        i = i + 1
+    }
+    return out
+}
+
+fn m8_resolve_std(*u8 path, *u8 base) -> *u8 {
+    *i64 dirs = alloc(8 * 64) as *i64
+    i64 n = m8e_std_search_dirs(base, dirs)
+    *u8 hit = m8e_std_try_dirs(path, dirs, n)
+    if (hit != 0 as *u8) { return hit }
+    i64 idx = m8e_std_find_key(path)
+    if (idx >= 0) {
+        return str_cat2("<std>/", m8e_std_bundle_rel(idx))
     }
     return 0 as *u8
 }
@@ -4540,8 +4704,16 @@ fn m8_resolve_pkg(*u8 path, *u8 pkg_roots, *i32 matched) -> *u8 {
                         *u8 c2 = m8_path_join(m8_path_join(psrc, rel), "mod.qrx")
                         if (m8_path_exists(c2)) { return c2 }
                     }
-                    print "error: E201: cannot find module `"; print path; print "` in package `"; print pname; println "`"
-                    print "  = help: dependency package `"; print pname; print "` is at `"; print psrc; println "`. Put the module in its src directory."
+                    diag_write("error: E201: cannot find module `")
+                    diag_write(path)
+                    diag_write("` in package `")
+                    diag_write(pname)
+                    diag_write_nl("`")
+                    diag_write("  = help: dependency package `")
+                    diag_write(pname)
+                    diag_write("` is at `")
+                    diag_write(psrc)
+                    diag_write_nl("`. Put the module in its src directory.")
                     return 0 as *u8
                 }
             }
@@ -4561,8 +4733,14 @@ fn m8_resolve_module(*u8 path, i32 is_angle, *u8 base, *u8 pkg_roots) -> *u8 {
             if (*pf != 47) { cand = m8_path_join(base, path) }
         }
         if (m8_path_exists(cand)) { return cand }
-        print "error: E201: cannot find module `"; print path; println "`"
-        print "  = help: looked for `"; print cand; print "` relative to `"; print base; println "`. Check the path is correct and the file exists."
+        diag_write("error: E201: cannot find module `")
+        diag_write(path)
+        diag_write_nl("`")
+        diag_write("  = help: looked for `")
+        diag_write(cand)
+        diag_write("` relative to `")
+        diag_write(base)
+        diag_write_nl("`. Check the path is correct and the file exists.")
         return 0 as *u8
     }
     i32 pmatched = 0
@@ -4571,8 +4749,16 @@ fn m8_resolve_module(*u8 path, i32 is_angle, *u8 base, *u8 pkg_roots) -> *u8 {
     if (pmatched != 0) { return 0 as *u8 }
     *u8 hit = m8_resolve_std(path, base)
     if (hit != 0 as *u8) { return hit }
-    print "error: E201: module `"; print path; println "` not found"
-    println "  = help: searched std/ and QORX_STD_PATH. Set QORX_STD_PATH or place module in std/."
+    *u8 searched = m8e_std_searched_desc(path, base)
+    *u8 avail = m8e_std_available_list()
+    diag_write("error: E201: module `")
+    diag_write(path)
+    diag_write_nl("` not found")
+    diag_write("  = help: searched: ")
+    diag_write(searched)
+    diag_write(". Bundled modules: ")
+    diag_write(avail)
+    diag_write_nl(". Run `qorxc std list`, install with `qorxc std install`, or set QORX_STD_PATH to custom std directory.")
     return 0 as *u8
 }
 
@@ -4753,7 +4939,9 @@ fn m8_load_file(*M8Loader ld, *u8 path) -> bool {
     i64 n = 0
     *u8 src = m8_read_file(path, &n)
     if (src == 0 as *u8) {
-        print "error: E201: cannot read module `"; print path; println "`"
+        diag_write("error: E201: cannot read module `")
+        diag_write(path)
+        diag_write_nl("`")
         ld->err = 1
         return false
     }
@@ -4805,7 +4993,7 @@ fn m8_load_file(*M8Loader ld, *u8 path) -> bool {
         if (d->icount > 0) {
             i64 mn = 0
             *u8 msrc = m8_read_file(resolved, &mn)
-            if (msrc == 0 as *u8) { print "error: E201: cannot read module `"; print resolved; println "`"; ld->err = 1; return false }
+            if (msrc == 0 as *u8) { diag_write("error: E201: cannot read module `"); diag_write(resolved); diag_write_nl("`"); ld->err = 1; return false }
             i64 ii = 0
             while (ii < d->icount) {
                 *u8 iname = d->inames[ii] as *u8
@@ -4820,8 +5008,15 @@ fn m8_load_file(*M8Loader ld, *u8 path) -> bool {
                     *u8 avail = alloc(2048)
                     i64 avlen = 0
                     m8_collect_available(msrc, mn, avail, 2048, &avlen)
-                    print "error: E202: module `"; print d->path; print "` has no exported item `"; print iname; println "`"
-                    print "  = help: available items in `"; print resolved; print "`: "; println avail
+                    diag_write("error: E202: module `")
+                    diag_write(d->path)
+                    diag_write("` has no exported item `")
+                    diag_write(iname)
+                    diag_write_nl("`")
+                    diag_write("  = help: available items in `")
+                    diag_write(resolved)
+                    diag_write("`: ")
+                    diag_write_nl(avail)
                     ld->err = 1
                     return false
                 }
@@ -6601,7 +6796,9 @@ fn m8e_pkg_write_lock(*PkgPlan plan) -> bool {
     if (m8_path_exists(lock_path)) {
         i64 oldn = 0
         *u8 old = m8_read_file(lock_path, &oldn)
-        if (old != 0 as *u8 && st.str_equal(old, out)) { return true }
+        if (old != 0 as *u8) {
+            if (st.str_equal(old, out)) { return true }
+        }
     }
     if (!m8e_write_file(lock_path, out, *len)) {
         *u8 msg = str_cat2("cannot write `", lock_path)
@@ -7230,6 +7427,292 @@ fn m8e_direct_main(*u8 buf, i64 bn, i64 argc, i64 start, bool run_mode) -> i32 {
     return 0
 }
 
+// ---- M8e-E3: std commands ----
+
+fn m8e_std_help_text() -> *u8 {
+    return "qorxc std - standard library tooling\n\nCommands:\n  qorxc std list                       List bundled std modules\n  qorxc std install [options]          Install bundled std modules to disk\n  qorxc std which <module>             Show where a module resolves from\n  qorxc std paths                      Show searched std directories\n\nInstall options:\n  --user             Install to user data dir (~/.local/share/qorx/std)\n  --system           Install to /usr/share/qorx/std\n  --prefix <dir>     Install to <dir>/share/qorx/std\n\nIf no option is given, install tries the system dir and falls back to the user dir.\nModules are also bundled into the compiler, so #using <name> works without installing.\nSet QORX_STD_PATH (path list) to override filesystem std search."
+}
+
+fn m8e_std_cwd_or_dot() -> *u8 {
+    *u8 cwd = m8e_std_cwd()
+    if (st.str_length(cwd) == 0) { return str_dup2(".") }
+    return cwd
+}
+
+fn m8e_std_user_dir() -> *u8 {
+    *u8 xdg = env.get("XDG_DATA_HOME")
+    if (xdg != 0 as *u8) {
+        if (st.str_length(xdg) > 0) {
+            return m8_path_join(m8_path_join(xdg, "qorx"), "std")
+        }
+    }
+    *u8 home = env.get("HOME")
+    if (home != 0 as *u8) {
+        if (st.str_length(home) > 0) {
+            *u8 base = m8_path_join(m8_path_join(home, ".local"), "share")
+            return m8_path_join(m8_path_join(base, "qorx"), "std")
+        }
+    }
+    *u8 rel = m8_path_join(m8_path_join(".local", "share"), "qorx")
+    return m8_path_join(rel, "std")
+}
+
+fn m8e_std_system_dir() -> *u8 {
+    return str_dup2("/usr/share/qorx/std")
+}
+
+fn m8e_std_install_to(*u8 dir) -> i64 {
+    if (!m8e_mkdir_p(dir)) { return 0 - 1 }
+    i64 n = m8e_std_bundle_count()
+    i64 done = 0
+    i64 i = 0
+    while (i < n) {
+        *u8 rel = m8e_std_bundle_rel(i)
+        *u8 dest = m8_path_join(dir, rel)
+        *u8 parent = m8_path_dirname(dest)
+        if (!m8e_mkdir_p(parent)) { return 0 - 1 }
+        *u8 src = m8e_std_bundle_src(i)
+        i64 sl = st.str_length(src)
+        if (!m8e_write_file(dest, src, sl)) { return 0 - 1 }
+        done = done + 1
+        i = i + 1
+    }
+    return done
+}
+
+fn m8e_std_installed_msg(i64 count, *u8 dir) -> *u8 {
+    *u8 out = alloc(8192)
+    *out = 0
+    *i64 len = alloc(8) as *i64
+    *len = 0
+    m8e_shell_add(out, len, "installed ")
+    buf_add_int(out, len, count)
+    m8e_shell_add(out, len, " std modules to ")
+    m8e_shell_add(out, len, dir)
+    return out
+}
+
+fn m8e_std_cmd_install(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
+    bool use_user = false
+    bool use_system = false
+    bool has_prefix = false
+    *u8 prefix = 0 as *u8
+    i64 i = start
+    while (i < argc) {
+        *u8 a = m8_cmdline_arg(buf, bn, i)
+        if (a == 0 as *u8) { i = i + 1; continue }
+        if (st.str_equal(a, "-h") || st.str_equal(a, "--help")) {
+            println m8e_std_help_text()
+            return 0
+        } else if (st.str_equal(a, "--user")) {
+            use_user = true
+        } else if (st.str_equal(a, "--system")) {
+            use_system = true
+        } else if (st.str_equal(a, "--prefix")) {
+            i = i + 1
+            if (i >= argc) {
+                m8e_err("missing value for `--prefix`", "usage: qorxc std install [--user|--system|--prefix <dir>]")
+                return 1
+            }
+            *u8 pv = m8_cmdline_arg(buf, bn, i)
+            if (pv == 0 as *u8) {
+                m8e_err("missing value for `--prefix`", "usage: qorxc std install [--user|--system|--prefix <dir>]")
+                return 1
+            }
+            has_prefix = true
+            prefix = pv
+        } else {
+            *u8 msg = str_cat2("unknown option for `std install`: ", a)
+            m8e_err(msg, "usage: qorxc std install [--user|--system|--prefix <dir>]")
+            return 1
+        }
+        i = i + 1
+    }
+    i32 chosen = 0
+    if (use_user) { chosen = chosen + 1 }
+    if (use_system) { chosen = chosen + 1 }
+    if (has_prefix) { chosen = chosen + 1 }
+    if (chosen > 1) {
+        m8e_err("choose only one of `--user`, `--system`, or `--prefix <dir>`", "usage: qorxc std install [--user|--system|--prefix <dir>]")
+        return 1
+    }
+    if (has_prefix) {
+        *u8 dir = m8_path_join(m8_path_join(prefix, "share"), "qorx/std")
+        i64 count = m8e_std_install_to(dir)
+        if (count < 0) {
+            *u8 msg = str_cat2("std install failed: cannot write under `", dir)
+            msg = str_cat2(msg, "`")
+            m8e_err(msg, "choose a writable directory with `--prefix <dir>` or use `--user`")
+            return 1
+        }
+        println m8e_std_installed_msg(count, dir)
+        return 0
+    }
+    if (use_user) {
+        *u8 dir = m8e_std_user_dir()
+        i64 count = m8e_std_install_to(dir)
+        if (count < 0) {
+            *u8 msg = str_cat2("std install failed: cannot write under `", dir)
+            msg = str_cat2(msg, "`")
+            m8e_err(msg, "set HOME/XDG_DATA_HOME to a writable location or use `--prefix <dir>`")
+            return 1
+        }
+        println m8e_std_installed_msg(count, dir)
+        return 0
+    }
+    if (use_system) {
+        *u8 dir = m8e_std_system_dir()
+        i64 count = m8e_std_install_to(dir)
+        if (count < 0) {
+            *u8 msg = str_cat2("system std install failed: cannot write under `", dir)
+            msg = str_cat2(msg, "`")
+            m8e_err(msg, "run with sufficient permissions, or use `--user` / `--prefix <dir>`")
+            return 1
+        }
+        println m8e_std_installed_msg(count, dir)
+        return 0
+    }
+    *u8 sys = m8e_std_system_dir()
+    i64 scount = m8e_std_install_to(sys)
+    if (scount >= 0) {
+        println m8e_std_installed_msg(scount, sys)
+        return 0
+    }
+    *u8 udir = m8e_std_user_dir()
+    i64 ucount = m8e_std_install_to(udir)
+    if (ucount >= 0) {
+        diag_write("note: system std install skipped (cannot write `")
+        diag_write(sys)
+        diag_write("`); ")
+        diag_write_nl(m8e_std_installed_msg(ucount, udir))
+        return 0
+    }
+    m8e_err("std install failed (system and user directories are not writable)", "choose a writable directory with `--prefix <dir>` or set QORX_STD_PATH")
+    return 1
+}
+
+fn m8e_std_trim_bytes(*u8 s) -> *u8 {
+    i64 n = st.str_length(s)
+    i64 a = 0
+    while (a < n) {
+        *u8 p = (s as i64 + a) as *u8
+        u8 c = *p
+        if (c == 32 || c == 9 || c == 10 || c == 13) { a = a + 1 } else { break }
+    }
+    i64 b = n
+    while (b > a) {
+        *u8 p = (s as i64 + b - 1) as *u8
+        u8 c = *p
+        if (c == 32 || c == 9 || c == 10 || c == 13) { b = b - 1 } else { break }
+    }
+    return str_copy_n((s as i64 + a) as *u8, b - a)
+}
+
+fn m8e_std_which_name(*u8 raw) -> *u8 {
+    *u8 t = m8e_std_trim_bytes(raw)
+    while (st.str_length(t) > 0) {
+        *u8 p = t as *u8
+        if (*p == 60) { t = str_sub(t, 1) } else { break }
+    }
+    while (m8_str_ends(t, ">")) {
+        i64 n = st.str_length(t)
+        t = str_copy_n(t, n - 1)
+    }
+    return t
+}
+
+fn m8e_std_cmd_which(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
+    if (argc <= start) {
+        m8e_err("missing module name", "usage: qorxc std which <module>")
+        return 1
+    }
+    if (argc > start + 1) {
+        *u8 extra = m8_cmdline_arg(buf, bn, start + 1)
+        *u8 msg = str_cat2("unexpected argument: ", extra)
+        m8e_err(msg, "usage: qorxc std which <module>")
+        return 1
+    }
+    *u8 raw = m8_cmdline_arg(buf, bn, start)
+    if (raw == 0 as *u8) {
+        m8e_err("missing module name", "usage: qorxc std which <module>")
+        return 1
+    }
+    *u8 name = m8e_std_which_name(raw)
+    *u8 base = m8e_std_cwd_or_dot()
+    *u8 roots = env.get("QORX_PKG_ROOTS")
+    *u8 res = m8_resolve_module(name, 0, base, roots)
+    if (res == 0 as *u8) { return 1 }
+    if (st.str_equal(res, "<builtin>")) {
+        println "builtin"
+    } else {
+        println res
+    }
+    return 0
+}
+
+fn m8e_std_cmd_paths() -> i32 {
+    *u8 base = m8e_std_cwd_or_dot()
+    *u8 sp = env.get("QORX_STD_PATH")
+    if (sp != 0 as *u8) {
+        println "QORX_STD_PATH override is active:"
+    }
+    *i64 dirs = alloc(8 * 64) as *i64
+    i64 n = m8e_std_search_dirs(base, dirs)
+    if (n == 0) {
+        println "  (no filesystem directories; bundled std still available)"
+    }
+    i64 i = 0
+    while (i < n) {
+        *u8 dir = dirs[i] as *u8
+        if (m8e_std_is_dir(dir)) {
+            print "  "; print dir; println " [exists]"
+        } else {
+            print "  "; print dir; println " [missing]"
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn m8e_std_cmd(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
+    if (argc <= start) {
+        diag_write_nl(m8e_std_help_text())
+        return 1
+    }
+    *u8 sub = m8_cmdline_arg(buf, bn, start)
+    if (sub == 0 as *u8) {
+        diag_write_nl(m8e_std_help_text())
+        return 1
+    }
+    if (st.str_equal(sub, "-h") || st.str_equal(sub, "--help")) {
+        println m8e_std_help_text()
+        return 0
+    }
+    if (st.str_equal(sub, "list")) {
+        println "Bundled standard modules:"
+        i64 n = m8e_std_bundle_count()
+        i64 i = 0
+        while (i < n) {
+            print "  "; println m8e_std_bundle_key(i)
+            i = i + 1
+        }
+        return 0
+    }
+    if (st.str_equal(sub, "install")) {
+        return m8e_std_cmd_install(buf, bn, argc, start + 1)
+    }
+    if (st.str_equal(sub, "which")) {
+        return m8e_std_cmd_which(buf, bn, argc, start + 1)
+    }
+    if (st.str_equal(sub, "paths")) {
+        return m8e_std_cmd_paths()
+    }
+    *u8 msg = str_cat2("unknown std subcommand `", sub)
+    msg = str_cat2(msg, "`")
+    m8e_err(msg, "usage: qorxc std <list|install|which|paths>")
+    return 1
+}
+
 fn main() -> i32 {
     i64 cmdn = 0
     *u8 cmdbuf = m8_cmdline_read(&cmdn)
@@ -7254,8 +7737,14 @@ fn main() -> i32 {
                 return m8e_pkg_cmd_build(cmdbuf, cmdn, argc, 2)
             }
             if (st.str_equal(a1, "std")) {
-                m8e_err("std commands are not implemented yet", "planned for M8e-E3")
-                return 1
+                return m8e_std_cmd(cmdbuf, cmdn, argc, 2)
+            }
+            if (st.str_equal(a1, "install-std")) {
+                return m8e_std_cmd_install(cmdbuf, cmdn, argc, 2)
+            }
+            if (st.str_equal(a1, "--help-std")) {
+                println m8e_std_help_text()
+                return 0
             }
             if (st.str_equal(a1, "run")) {
                 *u8 first = 0 as *u8
