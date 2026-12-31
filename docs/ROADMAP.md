@@ -54,7 +54,7 @@ M4 includes local module loading (`#using "./file.qrx"`), namespace/alias module
 | M8d1 | Self-hosting foundations (stdlib/compiler utilities) | `std/fs`, `std/string`, path/env/process helpers, and growable byte buffer utilities are usable for compiler code | `[~]` bootstrap |
 | M8d2 | Language/stdlib prerequisites for compiler code | Enums/match (or equivalent tagged unions), collections/maps, and richer string/byte APIs needed by compiler data structures | `[~]` bootstrap (payload enum + map/string APIs added) |
 | M8d3 | Self-hosted frontend prototype | Lexer + parser written in Qorx can parse a compiler subset and emit diagnostics/AST dumps | `[x]` |
-| M8d4 | Self-hosted codegen/driver bootstrap | Qorx-written compiler subset can emit LLVM IR and drive clang for simple programs | `[ ]` |
+| M8d4 | Self-hosted codegen/driver bootstrap | Qorx-written compiler subset can emit LLVM IR and drive clang for simple programs | `[x]` bootstrap |
 | M8d5 | Full self-host | Qorx-written compiler can build the current compiler and pass the test suite | `[x]` bootstrap (A-F5 done) |
 | M8e | Self-host compiler drop-in and global install | Self-hosted compiler reaches CLI/workflow parity for applicable `qorxc` use cases, can compile/run Qorx projects from any directory, and is installable as a global default compiler | `[ ]` |
 
@@ -80,9 +80,9 @@ M8d (self-hosting) is split into stages:
   - [x] **M8d4-E**: enums/match, modules/imports, richer types/casts/signatures needed by compiler code (bootstrap subset)
   - [x] **M8d4-F**: compile real compiler-subset programs end-to-end (bootstrap gate before M8d5)
 - M8d4 notes:
-  - Current implementation is intentionally i64-centric with simplified ABI/type handling.
-  - M8d4-E is bootstrap-level (basic enum ordinals, simple match equality arms, `as` cast parsing, richer decl/extern signatures, top-level decl skipping for struct/enum/extern/#using tolerance).
-  - M8d4-F gate is satisfied at bootstrap level (selfhost compiler can compile/run small compiler-like subset programs end-to-end), but full M8d5 still requires much broader feature/codegen coverage.
+  - M8d4 is complete as a bootstrap: the selfhost compiler implements A-F and its subset tests cover LLVM IR emission/clang driving, arrays/pointers/byte ops/globals, casts, enums/match, and local module imports; M8d5 later extended the same compiler to full typed codegen/self-host parity.
+  - M8d4-E covers bootstrap-level enum ordinals/payload match, module imports/aliases, casts, and richer decl/extern signatures; the remaining full-parity work is tracked under M8d5.
+  - M8d4-F gate is satisfied: the selfhost compiler builds and runs real compiler-subset programs including the mini-lexer; full self-hosting is tracked under M8d5.
 - M8d4 codegen/driver bootstrap: emit LLVM IR and invoke clang from Qorx.
 - M8d5 split (full self-host):
   - [x] **M8d5-A**: Qorx-written frontend parity for compiler-needed syntax (lexer/parser/AST, diagnostics baseline)

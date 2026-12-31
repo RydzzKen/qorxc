@@ -1203,6 +1203,74 @@ hs_out="$($tmpdir/hs_out 2>&1)"
 assert_eq "selfhost compiler subset" "$(printf 'hello from qorx selfhost compiler\n42\n40\n10\n8\nok\nextern-ok\n5\n42\n8\n65\n66\n7\n7')" "$hs_out"
 pass "selfhost compiler subset"
 
+# M8d4-A/D/E: CLI --emit-llvm, arrays/indexing, pointers, globals, casts, enums/match, modules
+cat > "$tmpdir/hs_m8d4_util.qrx" << 'Q'
+fn bump(i64 x) -> i64 {
+    return x + 2
+}
+Q
+cat > "$tmpdir/hs_m8d4_features.qrx" << 'Q'
+#using "./hs_m8d4_util.qrx" as helper
+
+extern "C" {
+    fn strlen(*u8 s) -> i64
+}
+
+enum Color { Red, Green = 5, Blue }
+
+struct Pair {
+    i64 a
+    i64 b
+}
+
+let g = 4
+
+fn sum_pair(Pair p) -> i64 {
+    return p.a + p.b
+}
+
+fn color_id(Color c) -> i64 {
+    match (c) {
+        Color.Red: { return 0 }
+        Color.Green: { return 5 }
+        Color.Blue: { return 6 }
+        _: { return -1 }
+    }
+    return -1
+}
+
+fn main() -> i32 {
+    let buf = "abc"
+    println strlen(buf)
+    [4]i64 arr
+    arr[0] = 7
+    arr[1] = g
+    arr[2] = helper.bump(8)
+    arr[3] = arr[0] + arr[1]
+    println arr[0] + arr[1] + arr[2] + arr[3]
+    Pair p = Pair { a: 3, b: 9 }
+    println sum_pair(p)
+    p.b = p.b as i32 as i64 + 1
+    println p.b
+    println color_id(Color.Red)
+    println color_id(Color.Green)
+    println color_id(Color.Blue)
+    *i64 px = &arr[0]
+    *px = 11
+    println arr[0]
+    *u8 s = &buf[0]
+    println load8(s, 0)
+    return 0
+}
+Q
+"$tmpdir/qorxselfc" "$tmpdir/hs_m8d4_features.qrx" --emit-llvm -o "$tmpdir/hs_m8d4_features_ir" >/tmp/qorxselfc_m8d4_ir.log 2>&1
+[ -f "$tmpdir/hs_m8d4_features_ir.ll" ] || fail "selfhost M8d4 --emit-llvm output"
+grep -q "define i32 @main" "$tmpdir/hs_m8d4_features_ir.ll" || fail "selfhost M8d4 --emit-llvm IR"
+"$tmpdir/qorxselfc" "$tmpdir/hs_m8d4_features.qrx" -o "$tmpdir/hs_m8d4_features" >/tmp/qorxselfc_m8d4_features.log 2>&1
+hs_m8d4_features_out="$("$tmpdir/hs_m8d4_features" 2>&1)"
+assert_eq "selfhost compiler M8d4 full subset" "$(printf '3\n32\n12\n10\n0\n5\n6\n11\n97')" "$hs_m8d4_features_out"
+pass "selfhost M8d4 full subset + IR"
+
 # M8d4-F: compile a small compiler-like subset program end-to-end
 cat > "$tmpdir/hs_mini.qrx" << 'Q'
 extern "C" {
