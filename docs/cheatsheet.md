@@ -46,6 +46,8 @@ qorxc examples/hello.qrx -o hello -s # strip symbols and disable build ID
 qorxc examples/hello.qrx --release   # optimize (-O2)
 qorxc examples/hello.qrx --emit-llvm # emit LLVM IR only
 qorxc examples/hello.qrx --obf-paths # hash source/std paths (8-char IDs)
+qorxc examples/hello.qrx --obf-strings # encrypt string literals
+qorxc examples/hello.qrx --obfuscate # enable available obfuscation (implies --strip)
 qorxc examples/hello.qrx --target windows --emit-llvm  # emit Windows-target IR
 qorxc --help                         # show help
 
@@ -66,6 +68,8 @@ Requires: Rust (`cargo`) and `clang` 15+.
 
 - `-s` / `--strip` passes `--strip-all` and `--build-id=none` to the linker, producing a stripped binary without a build-id note.
 - `--obf-paths` hashes source and std paths to random 8-character hexadecimal IDs per compilation. The hashed ID is used for LLVM `source_filename` and compile diagnostics, so the emitted IR, binaries, and diagnostics do not contain local source paths. It works for direct compiles and is forwarded by `qorxc build` / `qorxc run`, in both the Rust and selfhost compilers.
+- `--obf-strings` encrypts user string literals with a random per-compilation XOR key, decrypts them to stack buffers at runtime, and wipes temporary print/format buffers after use. Binaries compiled with `--obf-strings` still run correctly but do not leak those literals in `strings`.
+- `--obfuscate` enables the available obfuscation passes (currently H1 + H2) and implies `--strip`.
 
 ## Program Structure
 

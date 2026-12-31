@@ -23,7 +23,7 @@ fn help_text(color: bool) -> String {
         ("", "", "", "", "")
     };
     format!(
-        "{bold}Qorx compiler{reset} ({cyan}qorxc{reset})\n\n{bold}Usage:{reset}\n  {cyan}qorxc{reset} {cyan}run{reset} {yellow}<file.qrx>{reset} [options]   Compile and run a file\n  {cyan}qorxc{reset} {yellow}<file.qrx>{reset} [options]       Compile a file\n  {cyan}qorxc{reset} {cyan}run{reset} [options]              Build and run the current package\n  {cyan}qorxc{reset} {cyan}build{reset} [options]            Build the current package\n  {cyan}qorxc{reset} {cyan}new{reset} {yellow}<dir>{reset}                Create a new package\n  {cyan}qorxc{reset} {cyan}init{reset} [dir]                 Initialize a package\n  {cyan}qorxc{reset} {cyan}std{reset} <command>               Manage the standard library\n\n{bold}Options:{reset}\n  {green}-o{reset} {yellow}<name>{reset}          Output file name\n  {green}-s{reset}, {green}--strip{reset}        Strip symbols from output binary\n  {green}--release{reset}        Optimize output (-O2)\n  {green}--emit-llvm{reset}        Emit LLVM IR only (.ll)\n  {green}--obf-paths{reset}        Hash source/std paths to random 8-char IDs\n  {green}--freestanding{reset}     Compile freestanding object (no OS runtime)\n  {green}--target{reset} {yellow}<triple>{reset}  Set target triple\n  {green}-h{reset}, {green}--help{reset}         Show this help\n  {green}-V{reset}, {green}--version{reset}      Show version"
+        "{bold}Qorx compiler{reset} ({cyan}qorxc{reset})\n\n{bold}Usage:{reset}\n  {cyan}qorxc{reset} {cyan}run{reset} {yellow}<file.qrx>{reset} [options]   Compile and run a file\n  {cyan}qorxc{reset} {yellow}<file.qrx>{reset} [options]       Compile a file\n  {cyan}qorxc{reset} {cyan}run{reset} [options]              Build and run the current package\n  {cyan}qorxc{reset} {cyan}build{reset} [options]            Build the current package\n  {cyan}qorxc{reset} {cyan}new{reset} {yellow}<dir>{reset}                Create a new package\n  {cyan}qorxc{reset} {cyan}init{reset} [dir]                 Initialize a package\n  {cyan}qorxc{reset} {cyan}std{reset} <command>               Manage the standard library\n\n{bold}Options:{reset}\n  {green}-o{reset} {yellow}<name>{reset}          Output file name\n  {green}-s{reset}, {green}--strip{reset}        Strip symbols and remove build-id\n  {green}--release{reset}        Optimize output (-O2)\n  {green}--emit-llvm{reset}        Emit LLVM IR only (.ll)\n  {green}--obf-paths{reset}        Hash source/std paths to random 8-char IDs\n  {green}--obf-strings{reset}      Encrypt string literals (XOR, stack decrypt/wipe)\n  {green}--obfuscate{reset}        Enable available obfuscation and imply --strip\n  {green}--freestanding{reset}     Compile freestanding object (no OS runtime)\n  {green}--target{reset} {yellow}<triple>{reset}  Set target triple\n  {green}-h{reset}, {green}--help{reset}         Show this help\n  {green}-V{reset}, {green}--version{reset}      Show version"
     )
 }
 
@@ -613,7 +613,7 @@ fn main() {
             }
             let first_pkg = matches!(
                 first,
-                Some("--release") | Some("--manifest-path") | Some("--target") | Some("--strip") | Some("-s") | Some("--obf-paths")
+                Some("--release") | Some("--manifest-path") | Some("--target") | Some("--strip") | Some("-s") | Some("--obf-paths") | Some("--obf-strings") | Some("--obfuscate")
             );
             if !is_help
                 && !has_qrx
@@ -653,6 +653,7 @@ fn main() {
     let mut strip = false;
     let mut release = false;
     let mut obf_paths = false;
+    let mut obf_strings = false;
     let mut target = None;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -672,6 +673,8 @@ fn main() {
             "--release" => release = true,
             "-s" | "--strip" | "--stripped" => strip = true,
             "--obf-paths" => obf_paths = true,
+            "--obf-strings" => obf_strings = true,
+            "--obfuscate" => { obf_paths = true; obf_strings = true; strip = true; },
             _ if a.starts_with('-') => fail_with_help(&format!("unknown option: {}", a)),
             _ if input.is_none() => input = Some(a),
             _ => fail_with_help(&format!("unexpected argument: {}", a)),
@@ -878,7 +881,7 @@ fn main() {
     }
 
     let source_id = if obf.enabled() { Some(shown_input.clone()) } else { None };
-    let ir = match codegen::generate(&prog, &triple, freestanding, source_id.as_deref()) {
+    let ir = match codegen::generate(&prog, &triple, freestanding, source_id.as_deref(), obf_strings) {
         Ok(ir) => ir,
         Err(d) => { d.print(&shown_input, &src); exit(1) }
     };

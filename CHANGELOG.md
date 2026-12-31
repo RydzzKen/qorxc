@@ -8,6 +8,7 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 
 ### Added
 - H1 release hygiene and path hiding: `-s`/`--strip` now links with `--strip-all` and `--build-id=none`; `--obf-paths` hashes source and std paths to random 8-character IDs for LLVM `source_filename` and compile diagnostics in both the Rust and selfhost compilers, with `qorxc build`/`run` forwarding and integration coverage for stripped binaries and path-free IR/binaries.
+- H2 string literal protection: `--obf-strings` encrypts user string literals with a random per-compilation XOR key, decrypts to stack buffers at runtime, and wipes temporary print/format buffers after use in both the Rust and selfhost compilers; `--obfuscate` enables available obfuscation (H1+H2) and implies `--strip`.
 
 ## [0.3.0] - 2026-12-31
 

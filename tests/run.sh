@@ -2880,6 +2880,52 @@ Q
 run_h1_checks rust "$QORXC"
 run_h1_checks selfhost "$tmpdir/qorxselfc"
 
+echo "== string literal protection (H2) =="
+# H2: --obf-strings encrypts string literals (XOR), decrypts on stack at runtime,
+# wipes buffers after temporary print/format use. Binary must still run and must not leak literals in strings.
+h2_root="$tmpdir/h2"
+mkdir -p "$h2_root"
+cat > "$h2_root/h2_secret.qrx" << 'Q'
+fn main() -> i32 {
+    str name = "TopSecretName"
+    println "Hello, {name}"
+    println "H2_SECRET_LITERAL_123"
+    return 0
+}
+Q
+
+run_h2_checks() {
+  local name="$1"
+  local comp="$2"
+  local work="$h2_root/$name"
+  mkdir -p "$work"
+  cp "$h2_root/h2_secret.qrx" "$work/h2_secret.qrx"
+
+  # Baseline: without --obf-strings, literals may appear in strings (sanity for test).
+  "$comp" "$work/h2_secret.qrx" -o "$work/plain_bin" >"$work/plain.log" 2>&1 || fail "$name H2 plain compile"
+  assert_eq "$name H2 plain runs" "$(printf 'Hello, TopSecretName\nH2_SECRET_LITERAL_123')" "$("$work/plain_bin" 2>&1)"
+
+  # Obfuscated strings: runs correctly and does not leak user literals.
+  "$comp" "$work/h2_secret.qrx" --obf-strings -o "$work/obf_bin" >"$work/obf.log" 2>&1 || fail "$name H2 obf compile"
+  assert_eq "$name H2 obf runs" "$(printf 'Hello, TopSecretName\nH2_SECRET_LITERAL_123')" "$("$work/obf_bin" 2>&1)"
+  if strings "$work/obf_bin" | grep -F "TopSecretName" >/dev/null; then fail "$name H2 binary leaked literal TopSecretName"; fi
+  if strings "$work/obf_bin" | grep -F "H2_SECRET_LITERAL_123" >/dev/null; then fail "$name H2 binary leaked literal H2_SECRET_LITERAL_123"; fi
+  if strings "$work/obf_bin" | grep -F "Hello, " >/dev/null; then fail "$name H2 binary leaked literal Hello"; fi
+
+  # --obfuscate implies strip + obf-paths + obf-strings (incremental H1+H2).
+  "$comp" "$work/h2_secret.qrx" --obfuscate -o "$work/full_bin" >"$work/full.log" 2>&1 || fail "$name H2 obfuscate compile"
+  assert_eq "$name H2 obfuscate runs" "$(printf 'Hello, TopSecretName\nH2_SECRET_LITERAL_123')" "$("$work/full_bin" 2>&1)"
+  if strings "$work/full_bin" | grep -F "TopSecretName" >/dev/null; then fail "$name H2 obfuscate leaked literal"; fi
+  if strings "$work/full_bin" | grep -F "$tmpdir" >/dev/null; then fail "$name H2 obfuscate leaked local path"; fi
+  if readelf -S "$work/full_bin" | grep -q '\.symtab'; then fail "$name H2 obfuscate binary has .symtab"; fi
+  if readelf -S "$work/full_bin" | grep -q '\.note\.gnu\.build-id'; then fail "$name H2 obfuscate binary has build-id"; fi
+
+  pass "$name H2 string literal protection"
+}
+
+run_h2_checks rust "$QORXC"
+run_h2_checks selfhost "$tmpdir/qorxselfc"
+
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
   cargo test --quiet -- --nocapture >/dev/null

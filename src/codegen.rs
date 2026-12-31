@@ -84,6 +84,9 @@ struct Gen {
     pending_funcs: Vec<Func>,
     enums: HashMap<String, crate::parser::EnumDef>,
     enum_infos: HashMap<String, EnumInfo>,
+    obf_strings: bool,
+    obf_key: u8,
+    obf_bufs: Vec<(String, usize)>,
 }
 
 impl Gen {
@@ -173,12 +176,72 @@ impl Gen {
     }
 
     fn string(&mut self,s:&str)->String{
+        let name=self.fresh("@.s");
+        let mut bytes: Vec<u8> = s.as_bytes().to_vec();
+        bytes.push(0);
+        if self.obf_strings {
+            let key = self.obf_key;
+            let mut data=String::new();
+            for &b in bytes.iter() {
+                let e = b ^ key;
+                if (32..127).contains(&e) && e!=b'"' && e!=b'\\' { data.push(e as char); } else { data.push_str(&format!("\\{:02X}", e)); }
+            }
+            self.globals.push_str(&format!("{} = private unnamed_addr constant [{} x i8] c\"{}\"\n", name, bytes.len(), data));
+            // decrypt to stack
+            let arr_t = format!("[{} x i8]", bytes.len());
+            let sp = self.fresh("%t");
+            self.line(format!("{} = alloca {}, align 1", sp, arr_t));
+            let i_ptr = self.fresh("%t");
+            self.line(format!("{} = alloca i64, align 8", i_ptr));
+            self.line(format!("store i64 0, ptr {}", i_ptr));
+            let lcond=self.fresh("obf.cond"); let lbody=self.fresh("obf.body"); let linc=self.fresh("obf.inc"); let lend=self.fresh("obf.end");
+            self.line(format!("br label %{}", lcond));
+            self.line(format!("{}:", lcond));
+            let iv = self.fresh("%t"); self.line(format!("{} = load i64, ptr {}", iv, i_ptr));
+            let cmp = self.fresh("%t"); self.line(format!("{} = icmp slt i64 {}, {}", cmp, iv, bytes.len()));
+            self.line(format!("br i1 {}, label %{}, label %{}", cmp, lbody, lend));
+            self.line(format!("{}:", lbody));
+            let gptr = self.fresh("%t"); self.line(format!("{} = getelementptr {}, ptr {}, i64 0, i64 {}", gptr, arr_t, name, iv));
+            let b = self.fresh("%t"); self.line(format!("{} = load i8, ptr {}", b, gptr));
+            let x = self.fresh("%t"); self.line(format!("{} = xor i8 {}, {}", x, b, key));
+            let dptr = self.fresh("%t"); self.line(format!("{} = getelementptr {}, ptr {}, i64 0, i64 {}", dptr, arr_t, sp, iv));
+            self.line(format!("store i8 {}, ptr {}", x, dptr));
+            self.line(format!("br label %{}", linc));
+            self.line(format!("{}:", linc));
+            let iv2 = self.fresh("%t"); self.line(format!("{} = load i64, ptr {}", iv2, i_ptr));
+            let nv = self.fresh("%t"); self.line(format!("{} = add i64 {}, 1", nv, iv2));
+            self.line(format!("store i64 {}, ptr {}", nv, i_ptr));
+            self.line(format!("br label %{}", lcond));
+            self.line(format!("{}:", lend));
+            let p = self.fresh("%t");
+            self.line(format!("{} = getelementptr {}, ptr {}, i64 0, i64 0", p, arr_t, sp));
+            self.obf_bufs.push((sp.clone(), bytes.len()));
+            return p;
+        }
+        let mut data=String::new();
+        for &b in bytes.iter(){ if (32..127).contains(&b) && b!=b'"' && b!=b'\\' { data.push(b as char); } else { data.push_str(&format!("\\{:02X}", b)); } }
+        self.globals.push_str(&format!("{} = private unnamed_addr constant [{} x i8] c\"{}\"\n", name, bytes.len(), data));
+        name
+    }
+
+    fn obf_checkpoint(&self) -> usize { self.obf_bufs.len() }
+    fn emit_obf_wipes_since(&mut self, start: usize) {
+        if !self.obf_strings { self.obf_bufs.truncate(start); return; }
+        let bufs: Vec<(String, usize)> = self.obf_bufs.drain(start..).collect();
+        for (ptr, len) in bufs {
+            let p = self.fresh("%t");
+            self.line(format!("{} = getelementptr [{} x i8], ptr {}, i64 0, i64 0", p, len, ptr));
+            self.line(format!("call void @llvm.memset.p0.i64(ptr {}, i8 0, i64 {}, i1 false)", p, len));
+        }
+    }
+    fn emit_obf_wipes(&mut self) { self.emit_obf_wipes_since(0); }
+
+    fn string_plain(&mut self,s:&str)->String{
         let name=self.fresh("@.s"); let mut data=String::new();
         for &b in s.as_bytes(){ if (32..127).contains(&b) && b!=b'"' && b!=b'\\' { data.push(b as char); } else { data.push_str(&format!("\\{:02X}", b)); } }
         self.globals.push_str(&format!("{} = private unnamed_addr constant [{} x i8] c\"{}\\00\"\n", name, s.len()+1, data));
         name
     }
-
     fn load(&mut self,ty:&Type,ptr:&str)->String{ self.load_maybe(ty,ptr,false) }
     fn load_maybe(&mut self,ty:&Type,ptr:&str,vol:bool)->String{ let r=self.fresh("%t"); let t=self.llvm_for_alloca(ty); if vol { self.line(format!("{} = load volatile {}, ptr {}", r, t, ptr)); } else { self.line(format!("{} = load {}, ptr {}", r, t, ptr)); } r }
     fn store(&mut self,ty:&Type,val:&str,ptr:&str){ self.store_maybe(ty,val,ptr,false) }
@@ -1019,8 +1082,8 @@ impl Gen {
         Ok((sty, v))
     }
 
-    fn print_lit(&mut self,s:&str){ let v=self.string(s); let f=self.string("%s"); let r=self.fresh("%t"); self.line(format!("{} = call i32 (ptr, ...) @printf(ptr {}, ptr {})", r,f,v)); }
-    fn printf(&mut self,fmt:&str,ty:&str,val:&str){ let f=self.string(fmt); let r=self.fresh("%t"); self.line(format!("{} = call i32 (ptr, ...) @printf(ptr {}, {} {})", r,f,ty,val)); }
+    fn print_lit(&mut self,s:&str){ let cp=self.obf_checkpoint(); let v=self.string(s); let f=self.string("%s"); let r=self.fresh("%t"); self.line(format!("{} = call i32 (ptr, ...) @printf(ptr {}, ptr {})", r,f,v)); self.emit_obf_wipes_since(cp); }
+    fn printf(&mut self,fmt:&str,ty:&str,val:&str){ let cp=self.obf_checkpoint(); let f=self.string(fmt); let r=self.fresh("%t"); self.line(format!("{} = call i32 (ptr, ...) @printf(ptr {}, {} {})", r,f,ty,val)); self.emit_obf_wipes_since(cp); }
     fn print_value(&mut self,ty:&Type,v:&str){ match ty { Type::I32|Type::I8|Type::I16|Type::U8|Type::U16|Type::U32=>self.printf("%d","i32",v), Type::I64|Type::U64|Type::Usize|Type::Isize=>self.printf("%lld","i64",v), Type::Str|Type::Ptr(_)=>self.printf("%s","ptr",v), Type::Bool=>{ let t=self.string("true"); let f=self.string("false"); let r=self.fresh("%t"); self.line(format!("{} = select i1 {}, ptr {}, ptr {}", r,v,t,f)); self.printf("%s","ptr",&r); } Type::Opt(inner)=>self.print_value(inner,v), _=>self.printf("%lld","i64",v) } }
     fn print_var(&mut self,name:&str,span:Span)->Result<(),Diag>{ let (ty,ptr)=self.lookup(name,span)?; let v=self.load(&ty,&ptr); self.print_value(&ty,&v); Ok(()) }
     fn print_expr(&mut self,e:&Expr)->Result<(),Diag>{
@@ -1070,8 +1133,8 @@ impl Gen {
                     self.line(format!("{} = load ptr, ptr {}", stream_val, stream));
                     let (ty,val)=self.eval(value, Some(Type::Str)).or_else(|_| self.eval(value,None))?;
                     match ty {
-                        Type::Str => { let fmt=self.string("%s"); let r=self.fresh("%t"); self.line(format!("{} = call i32 (ptr, ...) @fprintf(ptr {}, ptr {}, ptr {})", r, stream_val, fmt, val)); }
-                        _ => { let s=self.value(&Expr::Str(vec![Part::Lit(format!("<{:?}>", ty))], Span{start:0,end:0}), &Type::Str)?; let fmt=self.string("%s"); let r=self.fresh("%t"); self.line(format!("{} = call i32 (ptr, ...) @fprintf(ptr {}, ptr {}, ptr {})", r, stream_val, fmt, s)); }
+                        Type::Str => { let cp=self.obf_checkpoint(); let fmt=self.string("%s"); let r=self.fresh("%t"); self.line(format!("{} = call i32 (ptr, ...) @fprintf(ptr {}, ptr {}, ptr {})", r, stream_val, fmt, val)); self.emit_obf_wipes_since(cp); }
+                        _ => { let cp=self.obf_checkpoint(); let s=self.value(&Expr::Str(vec![Part::Lit(format!("<{:?}>", ty))], Span{start:0,end:0}), &Type::Str)?; let fmt=self.string("%s"); let r=self.fresh("%t"); self.line(format!("{} = call i32 (ptr, ...) @fprintf(ptr {}, ptr {}, ptr {})", r, stream_val, fmt, s)); self.emit_obf_wipes_since(cp); }
                     }
                     let _ = self.fresh("%t");
                     return Ok(());
@@ -1507,7 +1570,7 @@ impl Gen {
     }
 
     fn emit_func(&mut self,f:&Func)->Result<String,Diag>{
-        self.body.clear(); self.scopes.clear(); self.loop_stack.clear(); self.defers.clear(); self.loop_defer_boundaries.clear(); self.terminated=false; self.push_scope();
+        self.body.clear(); self.scopes.clear(); self.loop_stack.clear(); self.defers.clear(); self.loop_defer_boundaries.clear(); self.obf_bufs.clear(); self.terminated=false; self.push_scope();
         self.funcs.insert("__current__".into(), FnSig{params:f.params.iter().map(|p|p.ty.clone()).collect(), ret:f.ret.clone()});
         for p in &f.params { let ptr=self.alloca(&p.ty); self.store(&p.ty, &format!("%arg_{}", p.name), &ptr); self.define(p.name.clone(), p.ty.clone(), ptr, p.span)?; }
         for st in &f.body { self.emit_stmt(st)?; }
@@ -1541,9 +1604,21 @@ impl Gen {
     }
 }
 
-pub fn generate(prog:&Program, triple:&str, freestanding: bool, source_filename: Option<&str>)->Result<String,Diag>{
+fn obf_key() -> u8 {
+    use std::io::Read;
+    let mut buf = [0u8; 1];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        if f.read_exact(&mut buf).is_ok() && buf[0] != 0 { return buf[0]; }
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u8).unwrap_or(0x5a);
+    if nanos == 0 { 0x5a } else { nanos }
+}
+
+pub fn generate(prog:&Program, triple:&str, freestanding: bool, source_filename: Option<&str>, obf_strings: bool)->Result<String,Diag>{
     let mut g=Gen::default();
     g.freestanding = freestanding;
+    g.obf_strings = obf_strings;
+    g.obf_key = if obf_strings { obf_key() } else { 0 };
     g.uses = prog.uses.clone();
     g.structs.insert("Error".into(), StructInfo{ name:"Error".into(), fields:vec![("code".into(), Type::I32), ("message".into(), Type::Str)] });
     // register enum names first (so type resolution can recognize them)

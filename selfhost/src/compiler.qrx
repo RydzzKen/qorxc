@@ -158,6 +158,18 @@ fn emit_int(*u8 out, i64 v) {
     while (v > 0) { i64 d = v % 10; *u8 pp = (buf as i64 + i) as *u8; *pp = (48 + d) as u8; i = i + 1; v = v / 10 }
     while (i > 0) { i = i - 1; *u8 pp = (buf as i64 + i) as *u8; fwrite(pp, 1, 1, out) }
 }
+fn emit_hex_byte(*u8 out, i64 v) {
+    *u8 hex = "0123456789ABCDEF"
+    i64 x = v % 256
+    if (x < 0) { x = x + 256 }
+    i64 hi = x / 16
+    i64 lo = x % 16
+    emit_s(out, "\\")
+    *u8 h1 = (hex as i64 + hi) as *u8
+    *u8 h2 = (hex as i64 + lo) as *u8
+    fwrite(h1, 1, 1, out)
+    fwrite(h2, 1, 1, out)
+}
 
 fn escaped_len(*u8 text, i64 len) -> i64 {
     i64 i = 0
@@ -224,7 +236,7 @@ fn emit_copy_name(*P p) -> *u8 {
     return b
 }
 struct DefEntry { *P snap; i64 scope; }
-struct CG { i32 tmp; i32 lbl; i32 stri; bool last_ptr; *u8 src; i64 src_n; *u8 locals; i64 locals_cap; i64 locals_len; *u8 ltypes; i64 ltypes_cap; i64 ltypes_len; *u8 strf; *u8 fnbuf; *i64 brk_stk; i64 brk_n; *i64 cont_stk; i64 cont_n; *u8 cur_ret; bool cur_is_main; i32 sret_addr; bool cur_sret; bool cur_fallible; i32 err_addr; i32 diag_err; *u8 last_call_name; *DefEntry defs; i64 defs_n; i64 defs_cap; i64 scope_depth; *i64 loop_scope_stk; i64 loop_scope_n; bool freestanding; *u8 target; }
+struct CG { i32 tmp; i32 lbl; i32 stri; bool last_ptr; *u8 src; i64 src_n; *u8 locals; i64 locals_cap; i64 locals_len; *u8 ltypes; i64 ltypes_cap; i64 ltypes_len; *u8 strf; *u8 fnbuf; *i64 brk_stk; i64 brk_n; *i64 cont_stk; i64 cont_n; *u8 cur_ret; bool cur_is_main; i32 sret_addr; bool cur_sret; bool cur_fallible; i32 err_addr; i32 diag_err; *u8 last_call_name; *DefEntry defs; i64 defs_n; i64 defs_cap; i64 scope_depth; *i64 loop_scope_stk; i64 loop_scope_n; bool freestanding; *u8 target; bool obf_strings; i64 obf_key; }
 struct Val { i32 t; *u8 ty; }
 struct XS { i32 t; i32 addr; *u8 ty; i32 mode; }
 
@@ -1475,18 +1487,107 @@ fn emit_store_typed(*u8 out, *CG cg, i32 addr, *u8 ty, Val v) {
     emit_s(out, ", ptr %t"); emit_int(out, p as i64); emit_nl(out)
 }
 
+fn emit_obf_decrypt_s(*u8 out, *CG cg, i64 idx, i64 nbytes) -> i32 {
+    i32 sp = cg_newtmp(cg)
+    emit_s(out, "  %t"); emit_int(out, sp as i64); emit_s(out, " = alloca ["); emit_int(out, nbytes); emit_s(out, " x i8], align 1\n")
+    i32 ip = cg_newtmp(cg)
+    emit_s(out, "  %t"); emit_int(out, ip as i64); emit_s(out, " = alloca i64, align 8\n")
+    emit_s(out, "  store i64 0, ptr %t"); emit_int(out, ip as i64); emit_nl(out)
+    i32 lcond = cg_newlbl(cg)
+    i32 lbody = cg_newlbl(cg)
+    i32 linc = cg_newlbl(cg)
+    i32 lend = cg_newlbl(cg)
+    emit_s(out, "  br label %L"); emit_int(out, lcond as i64); emit_nl(out)
+    emit_s(out, "L"); emit_int(out, lcond as i64); emit_s(out, ":\n")
+    i32 iv = cg_newtmp(cg)
+    emit_s(out, "  %t"); emit_int(out, iv as i64); emit_s(out, " = load i64, ptr %t"); emit_int(out, ip as i64); emit_nl(out)
+    i32 cmp = cg_newtmp(cg)
+    emit_s(out, "  %t"); emit_int(out, cmp as i64); emit_s(out, " = icmp slt i64 %t"); emit_int(out, iv as i64); emit_s(out, ", "); emit_int(out, nbytes); emit_nl(out)
+    emit_s(out, "  br i1 %t"); emit_int(out, cmp as i64); emit_s(out, ", label %L"); emit_int(out, lbody as i64); emit_s(out, ", label %L"); emit_int(out, lend as i64); emit_nl(out)
+    emit_s(out, "L"); emit_int(out, lbody as i64); emit_s(out, ":\n")
+    i32 gp = cg_newtmp(cg)
+    emit_s(out, "  %t"); emit_int(out, gp as i64); emit_s(out, " = getelementptr ["); emit_int(out, nbytes); emit_s(out, " x i8], ptr @.s"); emit_int(out, idx); emit_s(out, ", i64 0, i64 %t"); emit_int(out, iv as i64); emit_nl(out)
+    i32 bv = cg_newtmp(cg)
+    emit_s(out, "  %t"); emit_int(out, bv as i64); emit_s(out, " = load i8, ptr %t"); emit_int(out, gp as i64); emit_nl(out)
+    i32 xv = cg_newtmp(cg)
+    emit_s(out, "  %t"); emit_int(out, xv as i64); emit_s(out, " = xor i8 %t"); emit_int(out, bv as i64); emit_s(out, ", "); emit_int(out, cg->obf_key); emit_nl(out)
+    i32 dp = cg_newtmp(cg)
+    emit_s(out, "  %t"); emit_int(out, dp as i64); emit_s(out, " = getelementptr ["); emit_int(out, nbytes); emit_s(out, " x i8], ptr %t"); emit_int(out, sp as i64); emit_s(out, ", i64 0, i64 %t"); emit_int(out, iv as i64); emit_nl(out)
+    emit_s(out, "  store i8 %t"); emit_int(out, xv as i64); emit_s(out, ", ptr %t"); emit_int(out, dp as i64); emit_nl(out)
+    emit_s(out, "  br label %L"); emit_int(out, linc as i64); emit_nl(out)
+    emit_s(out, "L"); emit_int(out, linc as i64); emit_s(out, ":\n")
+    i32 iv2 = cg_newtmp(cg)
+    emit_s(out, "  %t"); emit_int(out, iv2 as i64); emit_s(out, " = load i64, ptr %t"); emit_int(out, ip as i64); emit_nl(out)
+    i32 nv = cg_newtmp(cg)
+    emit_s(out, "  %t"); emit_int(out, nv as i64); emit_s(out, " = add i64 %t"); emit_int(out, iv2 as i64); emit_s(out, ", 1\n")
+    emit_s(out, "  store i64 %t"); emit_int(out, nv as i64); emit_s(out, ", ptr %t"); emit_int(out, ip as i64); emit_nl(out)
+    emit_s(out, "  br label %L"); emit_int(out, lcond as i64); emit_nl(out)
+    emit_s(out, "L"); emit_int(out, lend as i64); emit_s(out, ":\n")
+    i32 p = cg_newtmp(cg)
+    emit_s(out, "  %t"); emit_int(out, p as i64); emit_s(out, " = getelementptr ["); emit_int(out, nbytes); emit_s(out, " x i8], ptr %t"); emit_int(out, sp as i64); emit_s(out, ", i64 0, i64 0\n")
+    return p
+}
+
 fn emit_string_lit(*u8 out, *CG cg, *u8 text, i64 len) -> i32 {
     i32 idx = cg->stri
     cg->stri = cg->stri + 1
     *u8 sf = cg->strf
     i64 dlen = escaped_len(text, len)
+    i64 nbytes = dlen + 1
     emit_s(sf, "@.s"); emit_int(sf, idx as i64); emit_s(sf, " = private unnamed_addr constant [")
-    emit_int(sf, dlen + 1); emit_s(sf, " x i8] c\"")
+    emit_int(sf, nbytes); emit_s(sf, " x i8] c\"")
+    if (cg->obf_strings) {
+        // emit encrypted bytes as hex escapes
+        i64 i = 0
+        while (i < len) {
+            *u8 q = (text as i64 + i) as *u8
+            u8 c = *q
+            u8 outc = c
+            if (c == 92 && i + 1 < len) {
+                *u8 q2 = (text as i64 + i + 1) as *u8
+                u8 n = *q2
+                if (n == 110) { outc = 10; i = i + 2 }
+                else if (n == 116) { outc = 9; i = i + 2 }
+                else if (n == 114) { outc = 13; i = i + 2 }
+                else if (n == 34) { outc = 34; i = i + 2 }
+                else if (n == 92) { outc = 92; i = i + 2 }
+                else if (n == 48) { outc = 0; i = i + 2 }
+                else { outc = n; i = i + 2 }
+            } else if (c == 123 && i + 1 < len) {
+                *u8 q2 = (text as i64 + i + 1) as *u8
+                if (*q2 == 123) { outc = 123; i = i + 2 } else { outc = c; i = i + 1 }
+            } else if (c == 125 && i + 1 < len) {
+                *u8 q2 = (text as i64 + i + 1) as *u8
+                if (*q2 == 125) { outc = 125; i = i + 2 } else { outc = c; i = i + 1 }
+            } else { outc = c; i = i + 1 }
+            u8 enc = m8e_xor_u8(outc as i64, cg->obf_key) as u8
+            emit_s(sf, "\\")
+            *u8 hex = "0123456789ABCDEF"
+            u8 hi = (enc / 16) as u8
+            u8 lo = (enc % 16) as u8
+            *u8 h1 = (hex as i64 + (hi as i64)) as *u8
+            *u8 h2 = (hex as i64 + (lo as i64)) as *u8
+            fwrite(h1, 1, 1, sf)
+            fwrite(h2, 1, 1, sf)
+        }
+        u8 enc0 = m8e_xor_u8(0, cg->obf_key) as u8
+        emit_s(sf, "\\")
+        *u8 hex2 = "0123456789ABCDEF"
+        u8 hi0 = (enc0 / 16) as u8
+        u8 lo0 = (enc0 % 16) as u8
+        *u8 h10 = (hex2 as i64 + (hi0 as i64)) as *u8
+        *u8 h20 = (hex2 as i64 + (lo0 as i64)) as *u8
+        fwrite(h10, 1, 1, sf)
+        fwrite(h20, 1, 1, sf)
+        emit_s(sf, "\"\n")
+        i32 p = emit_obf_decrypt_s(out, cg, idx as i64, nbytes)
+        return emit_i64_from_ptr(out, cg, p)
+    }
     emit_escaped(sf, text, len)
     emit_s(sf, "\\00\"\n")
     i32 p = cg_newtmp(cg)
     emit_s(out, "  %t"); emit_int(out, p as i64); emit_s(out, " = getelementptr [")
-    emit_int(out, dlen + 1); emit_s(out, " x i8], ptr @.s"); emit_int(out, idx as i64); emit_s(out, ", i32 0, i32 0\n")
+    emit_int(out, nbytes); emit_s(out, " x i8], ptr @.s"); emit_int(out, idx as i64); emit_s(out, ", i32 0, i32 0\n")
     return emit_i64_from_ptr(out, cg, p)
 }
 fn str_missing(*u8 s) -> bool {
@@ -4219,6 +4320,20 @@ fn m8e_obf_disp(*M8Obf o, *u8 path) -> *u8 {
     return m8e_obf_hex8(m8e_obf_hash(o, path))
 }
 
+fn m8e_xor_u8(i64 a, i64 b) -> i64 {
+    i64 out = 0
+    i64 bit = 1
+    i64 i = 0
+    while (i < 8) {
+        i64 aa = (a / bit) % 2
+        i64 bb = (b / bit) % 2
+        if (aa != bb) { out = out + bit }
+        bit = bit * 2
+        i = i + 1
+    }
+    return out
+}
+
 struct M8Dir {
     *u8 path
     i32 is_angle
@@ -6908,7 +7023,7 @@ fn m8e_pkg_roots_build(*PkgPlan plan) -> *u8 {
     return out
 }
 
-fn m8e_compile_file(*u8 inpath, *u8 outbin, bool emit_llvm, bool strip, bool release, bool freestanding, *u8 target_in, *u8 pkg_roots_in, bool obf_paths) -> i32 {
+fn m8e_compile_file(*u8 inpath, *u8 outbin, bool emit_llvm, bool strip, bool release, bool freestanding, *u8 target_in, *u8 pkg_roots_in, bool obf_paths, bool obf_strings) -> i32 {
     *u8 target = target_in
     if (target == 0 as *u8 && freestanding) {
         target = str_dup2("i386-unknown-none")
@@ -6970,6 +7085,8 @@ fn m8e_compile_file(*u8 inpath, *u8 outbin, bool emit_llvm, bool strip, bool rel
     if (!is_extern_fn(src, src_n, "free")) { emit_s(bd, "declare void @free(ptr)\n") }
     if (!is_extern_fn(src, src_n, "memcpy")) { emit_s(bd, "declare ptr @memcpy(ptr, ptr, i64)\n") }
     if (!is_extern_fn(src, src_n, "memset")) { emit_s(bd, "declare ptr @memset(ptr, i32, i64)\n") }
+    i64 obf_key = 0
+    if (obf_strings) { obf_key = m8e_obf_seed() % 255 + 1 }
     emit_s(gl, "@.fmt_s = private unnamed_addr constant [3 x i8] c\"%s\\00\"\n")
     emit_s(gl, "@.fmt_i = private unnamed_addr constant [5 x i8] c\"%lld\\00\"\n")
     emit_s(gl, "@.fmt_nl = private unnamed_addr constant [2 x i8] c\"\\0A\\00\"\n")
@@ -6989,7 +7106,7 @@ fn m8e_compile_file(*u8 inpath, *u8 outbin, bool emit_llvm, bool strip, bool rel
     *i64 cont_stk = alloc(8 * 64) as *i64
     *DefEntry defs_buf = alloc(sizeof(DefEntry) * 256) as *DefEntry
     *i64 loop_scope_stk = alloc(8 * 64) as *i64
-    CG cg = CG { tmp: 0, lbl: 0, stri: 0, last_ptr: false, src: src, src_n: src_n, locals: locals_buf, locals_cap: 4096, locals_len: 0, ltypes: ltypes_buf, ltypes_cap: 8192, ltypes_len: 0, strf: gl, fnbuf: fn_path, brk_stk: brk_stk, brk_n: 0, cont_stk: cont_stk, cont_n: 0, cur_ret: "void", cur_is_main: false, sret_addr: 0, cur_sret: false, cur_fallible: false, err_addr: 0, diag_err: 0, last_call_name: "", defs: defs_buf, defs_n: 0, defs_cap: 256, scope_depth: 0, loop_scope_stk: loop_scope_stk, loop_scope_n: 0, freestanding: freestanding, target: target }
+    CG cg = CG { tmp: 0, lbl: 0, stri: 0, last_ptr: false, src: src, src_n: src_n, locals: locals_buf, locals_cap: 4096, locals_len: 0, ltypes: ltypes_buf, ltypes_cap: 8192, ltypes_len: 0, strf: gl, fnbuf: fn_path, brk_stk: brk_stk, brk_n: 0, cont_stk: cont_stk, cont_n: 0, cur_ret: "void", cur_is_main: false, sret_addr: 0, cur_sret: false, cur_fallible: false, err_addr: 0, diag_err: 0, last_call_name: "", defs: defs_buf, defs_n: 0, defs_cap: 256, scope_depth: 0, loop_scope_stk: loop_scope_stk, loop_scope_n: 0, freestanding: freestanding, target: target, obf_strings: obf_strings, obf_key: obf_key }
     P q = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
     next_tok(&q)
     skip_nl(&q)
@@ -7232,7 +7349,7 @@ fn m8e_pkg_cmd_init(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
     return 0
 }
 
-fn m8e_pkg_build_core(*u8 manifest_arg, bool release, bool strip, *u8 target, bool announce, bool obf_paths) -> *u8 {
+fn m8e_pkg_build_core(*u8 manifest_arg, bool release, bool strip, *u8 target, bool announce, bool obf_paths, bool obf_strings) -> *u8 {
     *PkgPlan plan = m8e_pkg_resolve_plan(manifest_arg)
     if (plan == 0 as *PkgPlan) { return 0 as *u8 }
     if (!m8e_pkg_write_lock(plan)) { return 0 as *u8 }
@@ -7257,7 +7374,7 @@ fn m8e_pkg_build_core(*u8 manifest_arg, bool release, bool strip, *u8 target, bo
         out = str_cat2(out, ".exe")
     }
     *u8 roots = m8e_pkg_roots_build(plan)
-    i32 rc = m8e_compile_file(entry, out, false, strip, release, false, target, roots, obf_paths)
+    i32 rc = m8e_compile_file(entry, out, false, strip, release, false, target, roots, obf_paths, obf_strings)
     if (rc != 0) { return 0 as *u8 }
     if (announce) {
         print "built "
@@ -7272,6 +7389,7 @@ fn m8e_pkg_cmd_build(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
     bool release = false
     bool strip = false
     bool obf_paths = false
+    bool obf_strings = false
     *u8 target = 0 as *u8
     *u8 manifest = 0 as *u8
     i64 i = start
@@ -7279,7 +7397,7 @@ fn m8e_pkg_cmd_build(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
         *u8 a = m8_cmdline_arg(buf, bn, i)
         if (a == 0 as *u8) { i = i + 1; continue }
         if (st.str_equal(a, "-h") || st.str_equal(a, "--help")) {
-            println "usage: qorxc build [--release] [--strip] [--obf-paths] [--target <triple>] [--manifest-path <file>]"
+            println "usage: qorxc build [--release] [--strip] [--obf-paths] [--obf-strings] [--obfuscate] [--target <triple>] [--manifest-path <file>]"
             return 0
         } else if (st.str_equal(a, "--release")) {
             release = true
@@ -7287,16 +7405,22 @@ fn m8e_pkg_cmd_build(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
             strip = true
         } else if (st.str_equal(a, "--obf-paths")) {
             obf_paths = true
+        } else if (st.str_equal(a, "--obf-strings")) {
+            obf_strings = true
+        } else if (st.str_equal(a, "--obfuscate")) {
+            obf_paths = true
+            obf_strings = true
+            strip = true
         } else if (st.str_equal(a, "--manifest-path")) {
             if (i + 1 >= argc) {
-                m8e_err("missing value for `--manifest-path`", "usage: qorxc build [--release] [--strip] [--obf-paths] [--target <triple>] [--manifest-path <file>]")
+                m8e_err("missing value for `--manifest-path`", "usage: qorxc build [--release] [--strip] [--obf-paths] [--obf-strings] [--obfuscate] [--target <triple>] [--manifest-path <file>]")
                 return 1
             }
             i = i + 1
             manifest = m8_cmdline_arg(buf, bn, i)
         } else if (st.str_equal(a, "--target")) {
             if (i + 1 >= argc) {
-                m8e_err("missing value for `--target`", "usage: qorxc build [--release] [--strip] [--obf-paths] [--target <triple>] [--manifest-path <file>]")
+                m8e_err("missing value for `--target`", "usage: qorxc build [--release] [--strip] [--obf-paths] [--obf-strings] [--obfuscate] [--target <triple>] [--manifest-path <file>]")
                 return 1
             }
             i = i + 1
@@ -7304,12 +7428,12 @@ fn m8e_pkg_cmd_build(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
         } else {
             *u8 msg = str_cat2("unknown package build option `", a)
             msg = str_cat2(msg, "`")
-            m8e_err(msg, "usage: qorxc build [--release] [--strip] [--obf-paths] [--target <triple>] [--manifest-path <file>]")
+            m8e_err(msg, "usage: qorxc build [--release] [--strip] [--obf-paths] [--obf-strings] [--obfuscate] [--target <triple>] [--manifest-path <file>]")
             return 1
         }
         i = i + 1
     }
-    *u8 out = m8e_pkg_build_core(manifest, release, strip, target, true, obf_paths)
+    *u8 out = m8e_pkg_build_core(manifest, release, strip, target, true, obf_paths, obf_strings)
     if (out == 0 as *u8) { return 1 }
     return 0
 }
@@ -7318,6 +7442,7 @@ fn m8e_pkg_cmd_run(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
     bool release = false
     bool strip = false
     bool obf_paths = false
+    bool obf_strings = false
     *u8 target = 0 as *u8
     *u8 manifest = 0 as *u8
     *i64 pargs = alloc(8 * 256) as *i64
@@ -7335,7 +7460,7 @@ fn m8e_pkg_cmd_run(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
         if (st.str_equal(a, "--")) {
             pass = true
         } else if (st.str_equal(a, "-h") || st.str_equal(a, "--help")) {
-            println "usage: qorxc run [--release] [--strip] [--obf-paths] [--manifest-path <file>] [--target <triple>] [-- <program args...>]"
+            println "usage: qorxc run [--release] [--strip] [--obf-paths] [--obf-strings] [--obfuscate] [--manifest-path <file>] [--target <triple>] [-- <program args...>]"
             return 0
         } else if (st.str_equal(a, "--release")) {
             release = true
@@ -7343,16 +7468,22 @@ fn m8e_pkg_cmd_run(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
             strip = true
         } else if (st.str_equal(a, "--obf-paths")) {
             obf_paths = true
+        } else if (st.str_equal(a, "--obf-strings")) {
+            obf_strings = true
+        } else if (st.str_equal(a, "--obfuscate")) {
+            obf_paths = true
+            obf_strings = true
+            strip = true
         } else if (st.str_equal(a, "--manifest-path")) {
             if (i + 1 >= argc) {
-                m8e_err("missing value for `--manifest-path`", "usage: qorxc run [--release] [--strip] [--obf-paths] [--manifest-path <file>] [--target <triple>] [-- <program args...>]")
+                m8e_err("missing value for `--manifest-path`", "usage: qorxc run [--release] [--strip] [--obf-paths] [--obf-strings] [--obfuscate] [--manifest-path <file>] [--target <triple>] [-- <program args...>]")
                 return 1
             }
             i = i + 1
             manifest = m8_cmdline_arg(buf, bn, i)
         } else if (st.str_equal(a, "--target")) {
             if (i + 1 >= argc) {
-                m8e_err("missing value for `--target`", "usage: qorxc run [--release] [--strip] [--obf-paths] [--manifest-path <file>] [--target <triple>] [-- <program args...>]")
+                m8e_err("missing value for `--target`", "usage: qorxc run [--release] [--strip] [--obf-paths] [--obf-strings] [--obfuscate] [--manifest-path <file>] [--target <triple>] [-- <program args...>]")
                 return 1
             }
             i = i + 1
@@ -7362,7 +7493,7 @@ fn m8e_pkg_cmd_run(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
         }
         i = i + 1
     }
-    *u8 out = m8e_pkg_build_core(manifest, release, strip, target, false, obf_paths)
+    *u8 out = m8e_pkg_build_core(manifest, release, strip, target, false, obf_paths, obf_strings)
     if (out == 0 as *u8) { return 1 }
     if (!m8_path_exists(out)) {
         *u8 msg = str_cat2("built binary `", out)
@@ -7387,10 +7518,12 @@ fn m8_print_help() {
     println ""
     println "Options:"
     println "  -o <name>          Output file name"
-    println "  -s, --strip        Strip symbols from output binary"
+    println "  -s, --strip        Strip symbols and remove build-id"
     println "  --release          Optimize output (-O2)"
     println "  --emit-llvm        Emit LLVM IR only (.ll)"
     println "  --obf-paths        Hash source/std paths to random 8-char IDs"
+    println "  --obf-strings      Encrypt string literals (XOR, stack decrypt/wipe)"
+    println "  --obfuscate        Enable available obfuscation and imply --strip"
     println "  --freestanding     Compile freestanding object (no OS runtime)"
     println "  --target <triple>  Set target triple"
     println "  -h, --help         Show this help"
@@ -7411,10 +7544,12 @@ fn m8_print_help_err() {
     diag_write_nl("")
     diag_write_nl("Options:")
     diag_write_nl("  -o <name>          Output file name")
-    diag_write_nl("  -s, --strip        Strip symbols from output binary")
+    diag_write_nl("  -s, --strip        Strip symbols and remove build-id")
     diag_write_nl("  --release          Optimize output (-O2)")
     diag_write_nl("  --emit-llvm        Emit LLVM IR only (.ll)")
     diag_write_nl("  --obf-paths        Hash source/std paths to random 8-char IDs")
+    diag_write_nl("  --obf-strings      Encrypt string literals (XOR, stack decrypt/wipe)")
+    diag_write_nl("  --obfuscate        Enable available obfuscation and imply --strip")
     diag_write_nl("  --freestanding     Compile freestanding object (no OS runtime)")
     diag_write_nl("  --target <triple>  Set target triple")
     diag_write_nl("  -h, --help         Show this help")
@@ -7430,6 +7565,7 @@ fn m8e_direct_main(*u8 buf, i64 bn, i64 argc, i64 start, bool run_mode) -> i32 {
     bool release = false
     bool freestanding = false
     bool obf_paths = false
+    bool obf_strings = false
     i64 i = start
     while (i < argc) {
         *u8 a = m8_cmdline_arg(buf, bn, i)
@@ -7464,6 +7600,12 @@ fn m8e_direct_main(*u8 buf, i64 bn, i64 argc, i64 start, bool run_mode) -> i32 {
             strip = true
         } else if (st.str_equal(a, "--obf-paths")) {
             obf_paths = true
+        } else if (st.str_equal(a, "--obf-strings")) {
+            obf_strings = true
+        } else if (st.str_equal(a, "--obfuscate")) {
+            obf_paths = true
+            obf_strings = true
+            strip = true
         } else {
             *u8 p0 = a as *u8
             if (*p0 == 45) {
@@ -7513,7 +7655,7 @@ fn m8e_direct_main(*u8 buf, i64 bn, i64 argc, i64 start, bool run_mode) -> i32 {
         m8e_err("cannot run freestanding output", "remove --freestanding or compile with -o")
         return 1
     }
-    i32 rc = m8e_compile_file(inpath, outbin, emit_llvm, strip, release, freestanding, target, 0 as *u8, obf_paths)
+    i32 rc = m8e_compile_file(inpath, outbin, emit_llvm, strip, release, freestanding, target, 0 as *u8, obf_paths, obf_strings)
     if (rc != 0) { return rc }
     if (run_mode && !emit_llvm) {
         return m8e_run_binary(outbin, 0 as *i64, 0)
@@ -7866,7 +8008,7 @@ fn main() -> i32 {
                 }
                 bool first_pkg = false
                 if (first != 0 as *u8) {
-                    if (st.str_equal(first, "--release") || st.str_equal(first, "--manifest-path") || st.str_equal(first, "--target") || st.str_equal(first, "-s") || st.str_equal(first, "--strip") || st.str_equal(first, "--obf-paths")) {
+                    if (st.str_equal(first, "--release") || st.str_equal(first, "--manifest-path") || st.str_equal(first, "--target") || st.str_equal(first, "-s") || st.str_equal(first, "--strip") || st.str_equal(first, "--obf-paths") || st.str_equal(first, "--obf-strings") || st.str_equal(first, "--obfuscate")) {
                         first_pkg = true
                     }
                 }
