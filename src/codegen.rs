@@ -1541,7 +1541,7 @@ impl Gen {
     }
 }
 
-pub fn generate(prog:&Program, triple:&str, freestanding: bool)->Result<String,Diag>{
+pub fn generate(prog:&Program, triple:&str, freestanding: bool, source_filename: Option<&str>)->Result<String,Diag>{
     let mut g=Gen::default();
     g.freestanding = freestanding;
     g.uses = prog.uses.clone();
@@ -1631,7 +1631,9 @@ pub fn generate(prog:&Program, triple:&str, freestanding: bool)->Result<String,D
             funcs_ir.push_str(&g.emit_func(&f)?); funcs_ir.push('\n');
         } else { break; }
     }
-    let mut out=String::new(); out.push_str(&format!("target triple = \"{}\"\n", triple)); out.push_str(&g.globals);
+    let mut out=String::new();
+    if let Some(sf)=source_filename { out.push_str(&format!("source_filename = \"{}\"\n", sf)); }
+    out.push_str(&format!("target triple = \"{}\"\n", triple)); out.push_str(&g.globals);
     if !freestanding {
         out.push_str("\ndeclare i32 @printf(ptr, ...)\n");
         out.push_str("declare i32 @fprintf(ptr, ...)\n");

@@ -6,6 +6,9 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 
 ## [Unreleased]
 
+### Added
+- H1 release hygiene and path hiding: `-s`/`--strip` now links with `--strip-all` and `--build-id=none`; `--obf-paths` hashes source and std paths to random 8-character IDs for LLVM `source_filename` and compile diagnostics in both the Rust and selfhost compilers, with `qorxc build`/`run` forwarding and integration coverage for stripped binaries and path-free IR/binaries.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added

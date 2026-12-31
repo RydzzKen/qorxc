@@ -143,7 +143,7 @@ Optional opt-in hardening for distributed binaries, independent of the language 
 
 | Milestone | Content | Done when | Status |
 | --- | --- | --- | --- |
-| H1 | Release hygiene and path hiding: `-s/--strip` passes `--strip-all` and `--build-id=none` to the linker; `--obf-paths` hashes source and std paths to random 8-character IDs for `source_filename` and runtime/compile diagnostics | `--obf-paths` binaries and IR contain no local paths; integration tests verify with `strings` | `[ ]` |
+| H1 | Release hygiene and path hiding: `-s/--strip` passes `--strip-all` and `--build-id=none` to the linker; `--obf-paths` hashes source and std paths to random 8-character IDs for `source_filename` and runtime/compile diagnostics | `--obf-paths` binaries and IR contain no local paths; integration tests verify with `strings` | `[x]` |
 | H2 | String literal protection: `--obf-strings` encrypts literals with a random compile-time XOR key, decrypts on the stack at runtime, and wipes buffers with `llvm.memset` after use | A test binary compiled with `--obf-strings` still runs correctly and leaks no literal strings in `strings` | `[ ]` |
 | H3 | Control-flow and instruction obfuscation: `--obf-flow` (flattening and bogus branches) and `--obf-sub` (MBA arithmetic/logic substitution) implemented as IR passes | Correctness suite passes with `--obf-flow` and `--obf-sub`; output remains semantically equivalent | `[ ]` |
 

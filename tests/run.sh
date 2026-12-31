@@ -2759,6 +2759,127 @@ assert_eq "selfhost E4 drop-in package run" "$(printf '4\n0')" "$hs_e4_pkg"
 [ -f "$hs_e4_work/app/qorx.lock" ] || fail "selfhost E4 package lockfile"
 pass "selfhost E4 global install/drop-in packaging"
 
+echo "== release hygiene and path hiding (H1) =="
+# H1: -s/--strip uses --strip-all + --build-id=none; --obf-paths hashes
+# source/std paths to random 8-char IDs in IR, binaries, and diagnostics.
+h1_root="$tmpdir/h1"
+mkdir -p "$h1_root"
+cat > "$h1_root/h1_secret_name.qrx" << 'Q'
+fn main() -> i32 {
+    println "h1-ok"
+    return 0
+}
+Q
+
+run_h1_checks() {
+  local name="$1"
+  local comp="$2"
+  local work="$h1_root/$name"
+  mkdir -p "$work"
+  cp "$h1_root/h1_secret_name.qrx" "$work/h1_secret_name.qrx"
+
+  # IR contains a random 8-char source_filename and no local paths.
+  "$comp" "$work/h1_secret_name.qrx" --emit-llvm --obf-paths -o "$work/obf_ir" >"$work/ir.log" 2>&1 || fail "$name H1 IR compile"
+  [ -f "$work/obf_ir.ll" ] || fail "$name H1 IR output missing"
+  local sid
+  sid="$(grep -m1 '^source_filename = "' "$work/obf_ir.ll" | sed 's/^source_filename = "//; s/"$//')"
+  printf '%s' "$sid" | grep -Eq '^[0-9a-f]{8}$' || fail "$name H1 source_filename is random 8-char hex (got: $sid)"
+  if grep -F "$tmpdir" "$work/obf_ir.ll" >/dev/null; then fail "$name H1 IR leaked local path"; fi
+  if grep -F "h1_secret_name" "$work/obf_ir.ll" >/dev/null; then fail "$name H1 IR leaked source filename"; fi
+  "$comp" "$work/h1_secret_name.qrx" --emit-llvm --obf-paths -o "$work/obf_ir2" >"$work/ir2.log" 2>&1 || fail "$name H1 second IR compile"
+  local sid2
+  sid2="$(grep -m1 '^source_filename = "' "$work/obf_ir2.ll" | sed 's/^source_filename = "//; s/"$//')"
+  [ "$sid" != "$sid2" ] || fail "$name H1 source_filename should be random per compile"
+
+  # Obfuscated binary runs and leaks neither temp paths nor source filenames.
+  "$comp" "$work/h1_secret_name.qrx" --obf-paths -o "$work/obf_bin" >"$work/bin.log" 2>&1 || fail "$name H1 obf binary compile"
+  assert_eq "$name H1 obf binary runs" "h1-ok" "$("$work/obf_bin" 2>&1)"
+  if strings "$work/obf_bin" | grep -F "$tmpdir" >/dev/null; then fail "$name H1 binary leaked local path"; fi
+  if strings "$work/obf_bin" | grep -F "h1_secret_name" >/dev/null; then fail "$name H1 binary leaked source filename"; fi
+
+  # Compile diagnostics hide local paths; Rust also prints the hashed file id.
+  cat > "$work/h1_bad.qrx" << 'Q'
+fn main() -> i32 {
+    bool x = true
+    x = 1
+    return 0
+}
+Q
+  set +e
+  "$comp" "$work/h1_bad.qrx" --obf-paths -o "$work/bad_out" >"$work/bad.out" 2>"$work/bad.err"
+  local h1_rc=$?
+  set -e
+  [ "$h1_rc" -ne 0 ] || fail "$name H1 bad compile should fail"
+  cat "$work/bad.out" "$work/bad.err" > "$work/bad.all"
+  grep -qi "type mismatch" "$work/bad.all" || fail "$name H1 bad compile reports type mismatch"
+  if grep -F "$tmpdir" "$work/bad.all" >/dev/null; then fail "$name H1 compile diagnostic leaked local path"; fi
+  if grep -F "h1_bad" "$work/bad.all" >/dev/null; then fail "$name H1 compile diagnostic leaked source filename"; fi
+  if [ "$name" = "rust" ]; then
+    grep -Eq -- '--> [0-9a-f]{8}:[0-9]+:[0-9]+' "$work/bad.err" || fail "rust H1 diagnostic uses hashed source id"
+  fi
+
+  # Module and std-search diagnostics hash searched paths too.
+  cat > "$work/h1_missing_mod.qrx" << 'Q'
+#using "./missing_module_xyz.qrx"
+fn main() -> i32 { return 0 }
+Q
+  set +e
+  "$comp" "$work/h1_missing_mod.qrx" --obf-paths -o "$work/missing_out" >"$work/missing.out" 2>"$work/missing.err"
+  h1_rc=$?
+  set -e
+  [ "$h1_rc" -ne 0 ] || fail "$name H1 missing local module should fail"
+  grep -q "E201" "$work/missing.err" || fail "$name H1 missing local module reports E201"
+  if grep -F "$tmpdir" "$work/missing.err" >/dev/null; then fail "$name H1 module diagnostic leaked local path"; fi
+  grep -Eq '[0-9a-f]{8}' "$work/missing.err" || fail "$name H1 module diagnostic has hashed path id"
+
+  mkdir -p "$work/fake_std"
+  cat > "$work/h1_missing_std.qrx" << 'Q'
+#using <h1_no_such_std_module>
+fn main() -> i32 { return 0 }
+Q
+  set +e
+  QORX_STD_PATH="$work/fake_std" "$comp" "$work/h1_missing_std.qrx" --obf-paths -o "$work/missing_std_out" >"$work/missing_std.out" 2>"$work/missing_std.err"
+  h1_rc=$?
+  set -e
+  [ "$h1_rc" -ne 0 ] || fail "$name H1 missing std module should fail"
+  grep -q "E201" "$work/missing_std.err" || fail "$name H1 missing std module reports E201"
+  if grep -F "$tmpdir" "$work/missing_std.err" >/dev/null; then fail "$name H1 std diagnostic leaked local path"; fi
+  if grep -F "fake_std" "$work/missing_std.err" >/dev/null; then fail "$name H1 std diagnostic leaked std search path"; fi
+  grep -Eq '[0-9a-f]{8}' "$work/missing_std.err" || fail "$name H1 std diagnostic has hashed path id"
+
+  # Package build/run forward --obf-paths and emit path-free output.
+  mkdir -p "$work/h1pkg/src"
+  cat > "$work/h1pkg/qorx.toml" << 'Q'
+[package]
+name = "h1pkg"
+version = "0.1.0"
+main = "src/main.qrx"
+Q
+  cat > "$work/h1pkg/src/main.qrx" << 'Q'
+fn main() -> i32 {
+    println "h1-pkg"
+    return 0
+}
+Q
+  assert_eq "$name H1 package run --obf-paths" "h1-pkg" "$(cd "$work/h1pkg" && "$comp" run --obf-paths 2>&1)"
+  (cd "$work/h1pkg" && "$comp" build --obf-paths >"$work/pkg_build.log" 2>&1) || fail "$name H1 package build --obf-paths"
+  [ -f "$work/h1pkg/build/h1pkg.ll" ] || fail "$name H1 package IR output"
+  grep -Eq '^source_filename = "[0-9a-f]{8}"' "$work/h1pkg/build/h1pkg.ll" || fail "$name H1 package IR hashed source_filename"
+  if grep -F "$tmpdir" "$work/h1pkg/build/h1pkg.ll" >/dev/null; then fail "$name H1 package IR leaked local path"; fi
+  if strings "$work/h1pkg/build/h1pkg" | grep -F "$tmpdir" >/dev/null; then fail "$name H1 package binary leaked local path"; fi
+
+  # -s/--strip removes symbol table and build-id note; output still runs.
+  "$comp" "$work/h1_secret_name.qrx" --strip -o "$work/stripped_bin" >"$work/strip.log" 2>&1 || fail "$name H1 strip compile"
+  if readelf -S "$work/stripped_bin" | grep -q '\.symtab'; then fail "$name H1 stripped binary has .symtab"; fi
+  if readelf -S "$work/stripped_bin" | grep -q '\.note\.gnu\.build-id'; then fail "$name H1 stripped binary has build-id"; fi
+  assert_eq "$name H1 stripped binary runs" "h1-ok" "$("$work/stripped_bin" 2>&1)"
+
+  pass "$name H1 release hygiene and path hiding"
+}
+
+run_h1_checks rust "$QORXC"
+run_h1_checks selfhost "$tmpdir/qorxselfc"
+
 echo "== lex smoke (PRD examples) =="
 if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
   cargo test --quiet -- --nocapture >/dev/null

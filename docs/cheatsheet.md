@@ -42,16 +42,17 @@ For the original design direction, see [PRD.md](../PRD.md).
 qorxc run examples/hello.qrx         # compile and run a file
 qorxc examples/hello.qrx             # compile a file (outputs native binary and .ll)
 qorxc examples/hello.qrx -o hello    # set output name
-qorxc examples/hello.qrx -o hello -s # strip symbols
+qorxc examples/hello.qrx -o hello -s # strip symbols and disable build ID
 qorxc examples/hello.qrx --release   # optimize (-O2)
 qorxc examples/hello.qrx --emit-llvm # emit LLVM IR only
+qorxc examples/hello.qrx --obf-paths # hash source/std paths (8-char IDs)
 qorxc examples/hello.qrx --target windows --emit-llvm  # emit Windows-target IR
 qorxc --help                         # show help
 
 qorxc new myapp                      # create a package
 qorxc init                           # initialize current directory as a package
-qorxc build [--release]              # build current package (qorx.toml)
-qorxc run [--release] [-- args...]   # build and run current package
+qorxc build [--release] [--strip] [--obf-paths]  # build current package (qorx.toml)
+qorxc run [--release] [--strip] [--obf-paths] [-- args...]  # build and run current package
 
 qorxc std list                       # list bundled std modules
 qorxc std install [--user|--system|--prefix <dir>]  # install bundled std to disk
@@ -60,6 +61,11 @@ qorxc std paths                      # show searched std directories
 ```
 
 Requires: Rust (`cargo`) and `clang` 15+.
+
+### Release hygiene and path hiding (H1)
+
+- `-s` / `--strip` passes `--strip-all` and `--build-id=none` to the linker, producing a stripped binary without a build-id note.
+- `--obf-paths` hashes source and std paths to random 8-character hexadecimal IDs per compilation. The hashed ID is used for LLVM `source_filename` and compile diagnostics, so the emitted IR, binaries, and diagnostics do not contain local source paths. It works for direct compiles and is forwarded by `qorxc build` / `qorxc run`, in both the Rust and selfhost compilers.
 
 ## Program Structure
 

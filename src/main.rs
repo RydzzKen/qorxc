@@ -1,6 +1,7 @@
 mod codegen;
 mod diag;
 mod lexer;
+mod obf;
 mod parser;
 mod pkg;
 
@@ -22,7 +23,7 @@ fn help_text(color: bool) -> String {
         ("", "", "", "", "")
     };
     format!(
-        "{bold}Qorx compiler{reset} ({cyan}qorxc{reset})\n\n{bold}Usage:{reset}\n  {cyan}qorxc{reset} {cyan}run{reset} {yellow}<file.qrx>{reset} [options]   Compile and run a file\n  {cyan}qorxc{reset} {yellow}<file.qrx>{reset} [options]       Compile a file\n  {cyan}qorxc{reset} {cyan}run{reset} [options]              Build and run the current package\n  {cyan}qorxc{reset} {cyan}build{reset} [options]            Build the current package\n  {cyan}qorxc{reset} {cyan}new{reset} {yellow}<dir>{reset}                Create a new package\n  {cyan}qorxc{reset} {cyan}init{reset} [dir]                 Initialize a package\n  {cyan}qorxc{reset} {cyan}std{reset} <command>               Manage the standard library\n\n{bold}Options:{reset}\n  {green}-o{reset} {yellow}<name>{reset}          Output file name\n  {green}-s{reset}, {green}--strip{reset}        Strip symbols from output binary\n  {green}--release{reset}        Optimize output (-O2)\n  {green}--emit-llvm{reset}        Emit LLVM IR only (.ll)\n  {green}--freestanding{reset}     Compile freestanding object (no OS runtime)\n  {green}--target{reset} {yellow}<triple>{reset}  Set target triple\n  {green}-h{reset}, {green}--help{reset}         Show this help\n  {green}-V{reset}, {green}--version{reset}      Show version"
+        "{bold}Qorx compiler{reset} ({cyan}qorxc{reset})\n\n{bold}Usage:{reset}\n  {cyan}qorxc{reset} {cyan}run{reset} {yellow}<file.qrx>{reset} [options]   Compile and run a file\n  {cyan}qorxc{reset} {yellow}<file.qrx>{reset} [options]       Compile a file\n  {cyan}qorxc{reset} {cyan}run{reset} [options]              Build and run the current package\n  {cyan}qorxc{reset} {cyan}build{reset} [options]            Build the current package\n  {cyan}qorxc{reset} {cyan}new{reset} {yellow}<dir>{reset}                Create a new package\n  {cyan}qorxc{reset} {cyan}init{reset} [dir]                 Initialize a package\n  {cyan}qorxc{reset} {cyan}std{reset} <command>               Manage the standard library\n\n{bold}Options:{reset}\n  {green}-o{reset} {yellow}<name>{reset}          Output file name\n  {green}-s{reset}, {green}--strip{reset}        Strip symbols from output binary\n  {green}--release{reset}        Optimize output (-O2)\n  {green}--emit-llvm{reset}        Emit LLVM IR only (.ll)\n  {green}--obf-paths{reset}        Hash source/std paths to random 8-char IDs\n  {green}--freestanding{reset}     Compile freestanding object (no OS runtime)\n  {green}--target{reset} {yellow}<triple>{reset}  Set target triple\n  {green}-h{reset}, {green}--help{reset}         Show this help\n  {green}-V{reset}, {green}--version{reset}      Show version"
     )
 }
 
@@ -227,7 +228,7 @@ struct ResolvedModule {
     base: PathBuf,
 }
 
-fn resolve_package_module(u: &str, base: &PathBuf) -> Option<Result<ResolvedModule, ModuleError>> {
+fn resolve_package_module(u: &str, base: &PathBuf, obf: &obf::PathObf) -> Option<Result<ResolvedModule, ModuleError>> {
     let roots = pkg::package_roots_from_env();
     for (name, src_dir) in roots {
         let rel: Option<String> = if u == name {
@@ -249,7 +250,7 @@ fn resolve_package_module(u: &str, base: &PathBuf) -> Option<Result<ResolvedModu
         for c in &candidates {
             if c.exists() {
                 let src = std::fs::read_to_string(c).map_err(|e| ModuleError {
-                    msg: format!("cannot read module `{}`", c.display()),
+                    msg: format!("cannot read module `{}`", obf.disp(&c.display().to_string())),
                     help: format!("{} (the file must be readable UTF-8 source text)", e),
                 });
                 return Some(src.map(|src| {
@@ -263,14 +264,14 @@ fn resolve_package_module(u: &str, base: &PathBuf) -> Option<Result<ResolvedModu
                 }));
             }
         }
-        let searched = candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
+        let searched = candidates.iter().map(|p| obf.disp(&p.display().to_string())).collect::<Vec<_>>().join(", ");
         return Some(Err(ModuleError {
             msg: format!("cannot find module `{}` in package `{}`", u, name),
             help: format!(
                 "searched: {}. Dependency package `{}` is at `{}`. Put the module in its `src/` directory.",
                 searched,
                 name,
-                src_dir.display()
+                obf.disp(&src_dir.display().to_string())
             ),
         }));
     }
@@ -288,7 +289,7 @@ fn normalize_target(t: &str) -> String {
     }
 }
 
-fn resolve_module(u: &str, base: &PathBuf) -> Result<Option<ResolvedModule>, ModuleError> {
+fn resolve_module(u: &str, base: &PathBuf, obf: &obf::PathObf) -> Result<Option<ResolvedModule>, ModuleError> {
     let normalized = u.replace("//", "/");
     let u = normalized.as_str();
     let is_file = u.ends_with(".qrx")
@@ -302,13 +303,13 @@ fn resolve_module(u: &str, base: &PathBuf) -> Result<Option<ResolvedModule>, Mod
                 msg: format!("cannot find module `{}`", u),
                 help: format!(
                     "looked for `{}` relative to `{}`. Check the path is correct and the file exists.",
-                    p.display(),
-                    base.display()
+                    obf.disp(&p.display().to_string()),
+                    obf.disp(&base.display().to_string())
                 ),
             });
         }
         let src = std::fs::read_to_string(&p).map_err(|e| ModuleError {
-            msg: format!("cannot read module `{}`", p.display()),
+            msg: format!("cannot read module `{}`", obf.disp(&p.display().to_string())),
             help: format!("{} (the file must be readable UTF-8 source text)", e),
         })?;
         let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
@@ -320,7 +321,7 @@ fn resolve_module(u: &str, base: &PathBuf) -> Result<Option<ResolvedModule>, Mod
         }));
     }
 
-    if let Some(res) = resolve_package_module(u, base) {
+    if let Some(res) = resolve_package_module(u, base, obf) {
         return res.map(Some);
     }
 
@@ -330,7 +331,7 @@ fn resolve_module(u: &str, base: &PathBuf) -> Result<Option<ResolvedModule>, Mod
         let c1 = dir.join(format!("{}.qrx", u));
         if c1.exists() {
             let src = std::fs::read_to_string(&c1).map_err(|e| ModuleError {
-                msg: format!("cannot read module `{}`", c1.display()),
+                msg: format!("cannot read module `{}`", obf.disp(&c1.display().to_string())),
                 help: format!("{} (the file must be readable UTF-8 source text)", e),
             })?;
             let canon = std::fs::canonicalize(&c1).unwrap_or_else(|_| c1.clone());
@@ -341,12 +342,12 @@ fn resolve_module(u: &str, base: &PathBuf) -> Result<Option<ResolvedModule>, Mod
                 base: c1.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| dir.clone()),
             }));
         }
-        searched.push(c1.display().to_string());
+        searched.push(obf.disp(&c1.display().to_string()));
 
         let c2 = dir.join(u).join("mod.qrx");
         if c2.exists() {
             let src = std::fs::read_to_string(&c2).map_err(|e| ModuleError {
-                msg: format!("cannot read module `{}`", c2.display()),
+                msg: format!("cannot read module `{}`", obf.disp(&c2.display().to_string())),
                 help: format!("{} (the file must be readable UTF-8 source text)", e),
             })?;
             let canon = std::fs::canonicalize(&c2).unwrap_or_else(|_| c2.clone());
@@ -357,7 +358,7 @@ fn resolve_module(u: &str, base: &PathBuf) -> Result<Option<ResolvedModule>, Mod
                 base: c2.parent().map(|x| x.to_path_buf()).unwrap_or_else(|| dir.clone()),
             }));
         }
-        searched.push(c2.display().to_string());
+        searched.push(obf.disp(&c2.display().to_string()));
     }
 
     if let Some((_, rel, src)) = embedded_source(u) {
@@ -535,7 +536,7 @@ fn cmd_std(args: &[String]) {
                 );
             }
             let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            match resolve_module(raw, &base) {
+            match resolve_module(raw, &base, &obf::PathObf::new(false)) {
                 Ok(Some(m)) => println!("{}", m.display),
                 Ok(None) => println!("builtin"),
                 Err(e) => fail_with_hint(&e.msg, Some(&e.help)),
@@ -612,7 +613,7 @@ fn main() {
             }
             let first_pkg = matches!(
                 first,
-                Some("--release") | Some("--manifest-path") | Some("--target") | Some("--strip") | Some("-s")
+                Some("--release") | Some("--manifest-path") | Some("--target") | Some("--strip") | Some("-s") | Some("--obf-paths")
             );
             if !is_help
                 && !has_qrx
@@ -651,6 +652,7 @@ fn main() {
     let mut freestanding = false;
     let mut strip = false;
     let mut release = false;
+    let mut obf_paths = false;
     let mut target = None;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -669,27 +671,30 @@ fn main() {
             "--freestanding" => freestanding = true,
             "--release" => release = true,
             "-s" | "--strip" | "--stripped" => strip = true,
+            "--obf-paths" => obf_paths = true,
             _ if a.starts_with('-') => fail_with_help(&format!("unknown option: {}", a)),
             _ if input.is_none() => input = Some(a),
             _ => fail_with_help(&format!("unexpected argument: {}", a)),
         }
     }
     let input = input.unwrap_or_else(|| fail_with_help("missing input file"));
+    let obf = obf::PathObf::new(obf_paths);
+    let shown_input = obf.disp(&input);
     let path = PathBuf::from(&input);
     if path.extension().and_then(|e| e.to_str()) != Some(EXT) {
-        fail(&format!("expected a .{} source file, got: {}", EXT, input));
+        fail(&format!("expected a .{} source file, got: {}", EXT, shown_input));
     }
     let src = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| fail(&format!("cannot read '{}': {}", input, e)));
+        .unwrap_or_else(|e| fail(&format!("cannot read '{}': {}", shown_input, e)));
     let triple = normalize_target(&target.unwrap_or_else(|| if freestanding { "i386-unknown-none".to_string() } else { target_triple() }));
     let (toks, warnings) = match lexer::lex(&src) {
         Ok(v) => v,
-        Err(d) => { d.print(&input, &src); exit(1) }
+        Err(d) => { d.print(&shown_input, &src); exit(1) }
     };
-    for w in &warnings { w.print(&input, &src); }
+    for w in &warnings { w.print(&shown_input, &src); }
     let mut prog = match parser::parse(toks) {
         Ok(v) => v,
-        Err(d) => { d.print(&input, &src); exit(1) }
+        Err(d) => { d.print(&shown_input, &src); exit(1) }
     };
 
     // Module loader: resolve local file imports and standard modules.
@@ -725,12 +730,12 @@ fn main() {
         let item = queue[i].clone();
         i += 1;
         let u = item.use_decl.path.clone();
-        let resolved = match resolve_module(&u, &item.base) {
+        let resolved = match resolve_module(&u, &item.base, &obf) {
             Ok(Some(m)) => m,
             Ok(None) => continue, // builtin module: no source file needed
             Err(e) => {
                 let d = diag::Diag::new("E201", e.msg, item.use_decl.span).with_help(e.help);
-                d.print(&item.file, &item.source);
+                d.print(&obf.disp(&item.file), &item.source);
                 exit(1);
             }
         };
@@ -741,12 +746,12 @@ fn main() {
             let sub_src = resolved.src.clone();
             let (sub_toks, sub_warnings) = match lexer::lex(&sub_src) {
                 Ok(v) => v,
-                Err(d) => { d.print(&resolved.display, &sub_src); exit(1) }
+                Err(d) => { d.print(&obf.disp(&resolved.display), &sub_src); exit(1) }
             };
-            for w in &sub_warnings { w.print(&resolved.display, &sub_src); }
+            for w in &sub_warnings { w.print(&obf.disp(&resolved.display), &sub_src); }
             let parsed = match parser::parse(sub_toks) {
                 Ok(v) => v,
-                Err(d) => { d.print(&resolved.display, &sub_src); exit(1) }
+                Err(d) => { d.print(&obf.disp(&resolved.display), &sub_src); exit(1) }
             };
             let sub_base = resolved.base.clone();
             let sub_rc = Rc::new(sub_src);
@@ -818,10 +823,10 @@ fn main() {
                     )
                     .with_help(format!(
                         "available items in `{}`: {}",
-                        resolved.display,
+                        obf.disp(&resolved.display),
                         if avail.is_empty() { "(none)".to_string() } else { avail.join(", ") }
                     ));
-                    d.print(&item.file, &item.source);
+                    d.print(&obf.disp(&item.file), &item.source);
                     exit(1);
                 }
             }
@@ -872,9 +877,10 @@ fn main() {
         }
     }
 
-    let ir = match codegen::generate(&prog, &triple, freestanding) {
+    let source_id = if obf.enabled() { Some(shown_input.clone()) } else { None };
+    let ir = match codegen::generate(&prog, &triple, freestanding, source_id.as_deref()) {
         Ok(ir) => ir,
-        Err(d) => { d.print(&input, &src); exit(1) }
+        Err(d) => { d.print(&shown_input, &src); exit(1) }
     };
 
     let out = output.unwrap_or_else(|| {
@@ -902,7 +908,7 @@ fn main() {
         cmd.arg("-c").arg("-ffreestanding").arg("-nostdlib");
     }
     if strip && !freestanding {
-        cmd.arg("-s");
+        cmd.arg("-Wl,--strip-all").arg("-Wl,--build-id=none");
     }
     let status = cmd.status().unwrap_or_else(|_| fail("clang not found (required to build)"));
     if !status.success() {

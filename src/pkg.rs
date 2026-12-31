@@ -417,11 +417,13 @@ fn build_plan(args: &[String]) -> PResult<(Plan, PathBuf, bool)> {
     let mut manifest_arg = None::<String>;
     let mut target = None::<String>;
     let mut strip = false;
+    let mut obf_paths = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
             "--release" => release = true,
             "-s" | "--strip" => strip = true,
+            "--obf-paths" => obf_paths = true,
             "--manifest-path" => {
                 i += 1;
                 if i >= args.len() {
@@ -445,7 +447,7 @@ fn build_plan(args: &[String]) -> PResult<(Plan, PathBuf, bool)> {
             other => {
                 return Err(PkgError::with_help(
                     format!("unknown package build option `{}`", other),
-                    "usage: qorxc build [--release] [--strip] [--target <triple>] [--manifest-path <file>]",
+                    "usage: qorxc build [--release] [--strip] [--obf-paths] [--target <triple>] [--manifest-path <file>]",
                 ));
             }
         }
@@ -477,6 +479,7 @@ fn build_plan(args: &[String]) -> PResult<(Plan, PathBuf, bool)> {
     cmd.arg(&entry).arg("-o").arg(&out);
     if release { cmd.arg("--release"); }
     if strip { cmd.arg("--strip"); }
+    if obf_paths { cmd.arg("--obf-paths"); }
     if let Some(t) = &target { cmd.arg("--target").arg(t); }
     cmd.env("QORX_PKG_ROOTS", pkg_roots_env(&plan));
     let status = cmd.status().map_err(|e| PkgError::new(format!("failed to run qorxc: {}", e)))?;
@@ -580,7 +583,7 @@ pub fn cmd_init(args: &[String]) {
 
 pub fn cmd_build(args: &[String]) {
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("usage: qorxc build [--release] [--strip] [--target <triple>] [--manifest-path <file>]");
+        println!("usage: qorxc build [--release] [--strip] [--obf-paths] [--target <triple>] [--manifest-path <file>]");
         return;
     }
     match build_plan(args) {
@@ -593,7 +596,7 @@ pub fn cmd_build(args: &[String]) {
 
 pub fn cmd_run(args: &[String]) {
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("usage: qorxc run [--release] [--manifest-path <file>] [--target <triple>] [-- <program args...>]");
+        println!("usage: qorxc run [--release] [--strip] [--obf-paths] [--manifest-path <file>] [--target <triple>] [-- <program args...>]");
         return;
     }
     let mut build_args: Vec<String> = Vec::new();
@@ -609,12 +612,12 @@ pub fn cmd_run(args: &[String]) {
         }
         match a {
             "--" => { passthrough = true; }
-            "--release" | "-s" | "--strip" => build_args.push(args[i].clone()),
+            "--release" | "-s" | "--strip" | "--obf-paths" => build_args.push(args[i].clone()),
             "--manifest-path" | "--target" => {
                 if i + 1 >= args.len() {
                     pkg_fail(PkgError::with_help(
                         format!("missing value for `{}`", a),
-                        "usage: qorxc run [--release] [--manifest-path <file>] [--target <triple>] [-- <program args...>]",
+                        "usage: qorxc run [--release] [--strip] [--obf-paths] [--manifest-path <file>] [--target <triple>] [-- <program args...>]",
                     ));
                 }
                 build_args.push(args[i].clone());
