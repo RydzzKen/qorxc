@@ -32,7 +32,7 @@ Environment:
 
 Examples:
   curl -fsSL https://raw.githubusercontent.com/RydzzKen/qorxc/master/scripts/install.sh | bash
-  curl -fsSL https://raw.githubusercontent.com/RydzzKen/qorxc/master/scripts/install.sh | bash -s -- --version v0.3.2
+  curl -fsSL https://raw.githubusercontent.com/RydzzKen/qorxc/master/scripts/install.sh | bash -s -- --version v0.3.3
   QORX_INSTALL_DIR=/usr/local/bin bash scripts/install.sh
 EOF
 }

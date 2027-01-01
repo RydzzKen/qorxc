@@ -7,7 +7,7 @@
 
 <p>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/version-v0.3.2-blue.svg" alt="Version: v0.3.2">
+  <img src="https://img.shields.io/badge/version-v0.3.3-blue.svg" alt="Version: v0.3.3">
   <img src="https://img.shields.io/badge/status-early--stage-orange.svg" alt="Status: early stage">
   <img src="https://img.shields.io/badge/built_with-Rust-b7410e.svg" alt="Built with Rust">
   <img src="https://img.shields.io/badge/clang-15%2B-555555.svg" alt="Clang 15+">

@@ -10,6 +10,13 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 - Unified Rust and selfhost diagnostic/help formatting: labels use `Error[E...]:` / `Warning[W...]:` in bright red/yellow, spans and source snippets are colored, `= help:` hints are cyan, CLI help/output is aligned and colorized, and color follows TTY + `NO_COLOR` behavior (empty `NO_COLOR` does not disable color).
 - Expanded actionable `= help:` hints for common lexer, parser, CLI, semantic, and codegen errors; the selfhost compiler now emits coded semantic diagnostics with source spans and help text.
 
+## [0.3.3] - 2027-01-01
+
+### Added
+- M12c: `qorxc upgrade` command (Rust and selfhost compilers) with `--check`, `--force`, `-y|--yes`, and `--version <tag>`.
+- Upgrade flow: GitHub release lookup, version/tag normalization, release asset download, `SHA256SUMS` verification, and atomic binary replacement.
+- Upgrade UX: wrong-tag error lists available versions (marks latest) and suggests a close match (`Did you mean?`); reinstall/downgrade requires `--force`.
+
 ## [0.3.2] - 2027-01-01
 
 ### Added

@@ -178,12 +178,16 @@ Goal: make the self-hosted `qorxc` installable as a prebuilt binary so end users
 | --- | --- | --- | --- |
 | M12a | Release artifacts: GitHub Actions builds the self-hosted `qorxc` for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` on version tags, runs smoke tests, and publishes tarballs plus `SHA256SUMS` | A tagged release publishes downloadable binaries for both Linux targets with verified checksums | `[x]` |
 | M12b | Binary installer: add `scripts/install.sh` that detects OS/arch, downloads the matching release asset, verifies SHA256, installs `qorxc` to a user-local bin by default, warns when `clang` is missing (no auto-install), and uses TTY-aware color with `NO_COLOR` support | Users can install `qorxc` with one command without Cargo/Rust; installer is clear in TTY and plain in CI/logs | `[x]` |
+| M12c | Self-upgrade command: `qorxc upgrade [--force] [-y\|--yes] [--version <tag>] [--check]` fetches release metadata/assets from GitHub Releases, verifies `SHA256SUMS`, and atomically replaces the local self-hosted `qorxc` binary | Users can check/upgrade/reinstall/downgrade `qorxc` safely from the CLI (with explicit `--force` for reinstall/downgrade) in both Rust and selfhost compilers | `[ ]` |
+| M12d | Self-host compiler modularization: split `selfhost/src/compiler.qrx` into focused modules (lexer/parser/AST, sema/types, codegen, driver/CLI, package/std helpers) with no behavior changes | Self-hosted compiler is easier to maintain and extend; module split passes full tests and fixed-point bootstrap remains stable | `[ ]` |
 
 Notes:
 - Initial targets are `x86_64-linux` and `aarch64-linux` (native CI runners).
 - The distributed artifact is the self-hosted compiler binary; std is embedded, so no separate std install is required.
 - `qorxc` still requires `clang` at runtime until M11 lands; runtime dependency checks are isolated so Phase 6/M11 can adjust them later.
 - `scripts/install-selfhost.sh` remains the source/bootstrap install path for developers.
+- M12c plan: `--check` reports current/latest target status without installing; default upgrade installs the latest release; `--version <tag>` targets a specific release (accept `vX.Y.Z` or `X.Y.Z`); reinstall/downgrade requires `--force`; wrong tags should show available versions (mark latest) and a "Did you mean?" suggestion when close.
+- M12d plan: do this as a mechanical refactor after M12c (no behavior changes), split incrementally with `tests/run.sh` and fixed-point self-build checks after each step.
 
 ## Related documents
 

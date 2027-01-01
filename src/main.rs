@@ -23,7 +23,7 @@ fn help_text(color: bool) -> String {
         ("", "", "", "", "")
     };
     format!(
-        "{bold}Qorx compiler{reset} ({cyan}qorxc{reset})\n\n{bold}Usage:{reset}\n  {cyan}qorxc{reset} {cyan}run{reset} {yellow}<file.qrx>{reset} [options]   Compile and run a file\n  {cyan}qorxc{reset} {yellow}<file.qrx>{reset} [options]       Compile a file\n  {cyan}qorxc{reset} {cyan}run{reset} [options]              Build and run the current package\n  {cyan}qorxc{reset} {cyan}build{reset} [options]            Build the current package\n  {cyan}qorxc{reset} {cyan}new{reset} {yellow}<dir>{reset}                  Create a new package\n  {cyan}qorxc{reset} {cyan}init{reset} [dir]                 Initialize a package\n  {cyan}qorxc{reset} {cyan}std{reset} <command>              Manage the standard library\n\n{bold}Options:{reset}\n  {green}-o{reset} {yellow}<name>{reset}          Output file name\n  {green}-s{reset}, {green}--strip{reset}        Strip symbols and remove build-id\n  {green}--release{reset}          Optimize output (-O2)\n  {green}--emit-llvm{reset}        Emit LLVM IR only (.ll)\n  {green}--obf-paths{reset}        Hash source/std paths to random 8-char IDs\n  {green}--obf-strings{reset}      Encrypt string literals (XOR, stack decrypt/wipe)\n  {green}--obfuscate{reset}        Enable available obfuscation and imply --strip\n  {green}--freestanding{reset}     Compile freestanding object (no OS runtime)\n  {green}--target{reset} {yellow}<triple>{reset}  Set target triple\n  {green}-h{reset}, {green}--help{reset}         Show this help\n  {green}-V{reset}, {green}--version{reset}      Show version"
+        "{bold}Qorx compiler{reset} ({cyan}qorxc{reset})\n\n{bold}Usage:{reset}\n  {cyan}qorxc{reset} {cyan}run{reset} {yellow}<file.qrx>{reset} [options]   Compile and run a file\n  {cyan}qorxc{reset} {yellow}<file.qrx>{reset} [options]       Compile a file\n  {cyan}qorxc{reset} {cyan}run{reset} [options]              Build and run the current package\n  {cyan}qorxc{reset} {cyan}build{reset} [options]            Build the current package\n  {cyan}qorxc{reset} {cyan}new{reset} {yellow}<dir>{reset}                  Create a new package\n  {cyan}qorxc{reset} {cyan}init{reset} [dir]                 Initialize a package\n  {cyan}qorxc{reset} {cyan}std{reset} <command>              Manage the standard library\n  {cyan}qorxc{reset} {cyan}upgrade{reset} [options]         Upgrade qorxc from GitHub releases\n\n{bold}Options:{reset}\n  {green}-o{reset} {yellow}<name>{reset}          Output file name\n  {green}-s{reset}, {green}--strip{reset}        Strip symbols and remove build-id\n  {green}--release{reset}          Optimize output (-O2)\n  {green}--emit-llvm{reset}        Emit LLVM IR only (.ll)\n  {green}--obf-paths{reset}        Hash source/std paths to random 8-char IDs\n  {green}--obf-strings{reset}      Encrypt string literals (XOR, stack decrypt/wipe)\n  {green}--obfuscate{reset}        Enable available obfuscation and imply --strip\n  {green}--freestanding{reset}     Compile freestanding object (no OS runtime)\n  {green}--target{reset} {yellow}<triple>{reset}  Set target triple\n  {green}-h{reset}, {green}--help{reset}         Show this help\n  {green}-V{reset}, {green}--version{reset}      Show version"
     )
 }
 
@@ -955,6 +955,400 @@ fn find_gcc_libdir(multiarch: &str) -> Option<String> {
     None
 }
 
+fn upgrade_help_text() -> String {
+    "qorxc upgrade — upgrade qorxc from GitHub releases\n\nUsage:\n  qorxc upgrade [options]\n\nOptions:\n  --check            Check for updates without installing\n  --force            Allow reinstall or downgrade\n  -y, --yes          Skip confirmation prompt\n  --version <tag>    Install a specific release tag (vX.Y.Z or X.Y.Z)\n  -h, --help         Show this help\n".to_string()
+}
+
+fn have_cmd(name: &str) -> bool {
+    Command::new(name).arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok()
+        || Command::new(name).arg("-V").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok()
+}
+
+fn http_get_text(url: &str) -> Result<String, String> {
+    if have_cmd("curl") {
+        let out = Command::new("curl").args(["-fsSL", "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: qorxc-upgrade", url]).output().map_err(|e| e.to_string())?;
+        if !out.status.success() { return Err(format!("curl failed for {}", url)); }
+        return String::from_utf8(out.stdout).map_err(|_| "curl returned non-utf8".to_string());
+    }
+    if have_cmd("wget") {
+        let out = Command::new("wget").args(["-qO-", "--header=Accept: application/vnd.github+json", "--header=User-Agent: qorxc-upgrade", url]).output().map_err(|e| e.to_string())?;
+        if !out.status.success() { return Err(format!("wget failed for {}", url)); }
+        return String::from_utf8(out.stdout).map_err(|_| "wget returned non-utf8".to_string());
+    }
+    Err("neither curl nor wget was found (required for `qorxc upgrade`)".to_string())
+}
+
+fn download_file(url: &str, out: &std::path::Path) -> Result<(), String> {
+    if have_cmd("curl") {
+        let st = Command::new("curl").args(["-fL", "-o"]).arg(out).arg(url).status().map_err(|e| e.to_string())?;
+        if st.success() { return Ok(()); }
+        return Err(format!("failed to download {}", url));
+    }
+    if have_cmd("wget") {
+        let st = Command::new("wget").arg("-O").arg(out).arg(url).status().map_err(|e| e.to_string())?;
+        if st.success() { return Ok(()); }
+        return Err(format!("failed to download {}", url));
+    }
+    Err("neither curl nor wget was found (required for `qorxc upgrade`)".to_string())
+}
+
+fn normalize_release_tag(tag: &str) -> String {
+    let t = tag.trim();
+    if t.is_empty() { return String::new(); }
+    if t.starts_with('v') { t.to_string() } else { format!("v{}", t) }
+}
+
+fn json_find_string(hay: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{}\"", key);
+    let mut pos = 0usize;
+    while let Some(i) = hay[pos..].find(&needle) {
+        let i = pos + i + needle.len();
+        let rest = &hay[i..];
+        let colon = rest.find(':')?;
+        let after = rest[colon+1..].trim_start();
+        if let Some(stripped) = after.strip_prefix('"') {
+            let mut out = String::new();
+            let mut esc = false;
+            for ch in stripped.chars() {
+                if esc { out.push(ch); esc = false; continue; }
+                if ch == '\\' { esc = true; continue; }
+                if ch == '"' { return Some(out); }
+                out.push(ch);
+            }
+        }
+        pos = i;
+    }
+    None
+}
+
+fn json_find_all_strings(hay: &str, key: &str) -> Vec<String> {
+    let needle = format!("\"{}\"", key);
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while let Some(i) = hay[pos..].find(&needle) {
+        let i = pos + i + needle.len();
+        let rest = &hay[i..];
+        if let Some(colon) = rest.find(':') {
+            let after = rest[colon+1..].trim_start();
+            if let Some(stripped) = after.strip_prefix('"') {
+                let mut val = String::new();
+                let mut esc = false;
+                let mut end = 0usize;
+                for (idx, ch) in stripped.char_indices() {
+                    if esc { val.push(ch); esc = false; end = idx + ch.len_utf8(); continue; }
+                    if ch == '\\' { esc = true; end = idx + ch.len_utf8(); continue; }
+                    if ch == '"' { end = idx + ch.len_utf8(); out.push(val); break; }
+                    val.push(ch); end = idx + ch.len_utf8();
+                }
+                pos = i + colon + 1 + 1 + end;
+                continue;
+            }
+        }
+        pos = i;
+    }
+    out
+}
+
+fn release_target() -> String {
+    if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
+        "aarch64-unknown-linux-gnu".to_string()
+    } else if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        "x86_64-unknown-linux-gnu".to_string()
+    } else if cfg!(all(target_arch = "aarch64", target_os = "android")) {
+        "aarch64-unknown-linux-gnu".to_string()
+    } else {
+        let t = target_triple();
+        if t.contains("aarch64") { "aarch64-unknown-linux-gnu".to_string() } else { "x86_64-unknown-linux-gnu".to_string() }
+    }
+}
+
+fn parse_semver(tag: &str) -> Option<(i64,i64,i64)> {
+    let t = tag.trim().trim_start_matches('v');
+    let mut parts = t.split('.');
+    let a = parts.next()?.parse::<i64>().ok()?;
+    let b = parts.next()?.parse::<i64>().ok()?;
+    let c = parts.next()?.parse::<i64>().ok()?;
+    Some((a,b,c))
+}
+
+fn semver_cmp(a: &str, b: &str) -> i32 {
+    let pa = parse_semver(a);
+    let pb = parse_semver(b);
+    match (pa,pb) {
+        (Some((a1,a2,a3)), Some((b1,b2,b3))) => {
+            if a1!=b1 { return if a1<b1 {-1} else {1}; }
+            if a2!=b2 { return if a2<b2 {-1} else {1}; }
+            if a3!=b3 { return if a3<b3 {-1} else {1}; }
+            0
+        }
+        _ => if a==b {0} else if a<b {-1} else {1}
+    }
+}
+
+fn version_distance(a: &str, b: &str) -> i64 {
+    let pa = parse_semver(a); let pb = parse_semver(b);
+    match (pa,pb) {
+        (Some((a1,a2,a3)), Some((b1,b2,b3))) => ((a1-b1).abs()*10000 + (a2-b2).abs()*100 + (a3-b3).abs()),
+        _ => 999999
+    }
+}
+
+fn find_release_json(tag: &str) -> Result<String, String> {
+    let tag = normalize_release_tag(tag);
+    let url = format!("https://api.github.com/repos/RydzzKen/qorxc/releases/tags/{}", tag);
+    http_get_text(&url)
+}
+
+fn list_release_tags() -> Result<Vec<String>, String> {
+    let json = http_get_text("https://api.github.com/repos/RydzzKen/qorxc/releases?per_page=20")?;
+    let tags = json_find_all_strings(&json, "tag_name");
+    let mut out = Vec::new();
+    for t in tags {
+        if !out.iter().any(|x| x==&t) { out.push(t); }
+    }
+    Ok(out)
+}
+
+fn release_asset_url(release_json: &str, asset_name: &str) -> Option<String> {
+    // simple scan: find asset object containing name then browser_download_url nearby
+    let mut pos = 0usize;
+    while let Some(i) = release_json[pos..].find("\"name\"") {
+        let i = pos + i;
+        // attempt to parse this name
+        if let Some(name) = json_find_string(&release_json[i..i+std::cmp::min(500, release_json.len()-i)], "name") {
+            if name == asset_name {
+                // search forward for browser_download_url
+                let window_end = std::cmp::min(release_json.len(), i + 4000);
+                if let Some(url) = json_find_string(&release_json[i..window_end], "browser_download_url") {
+                    return Some(url);
+                }
+            }
+        }
+        pos = i + 6;
+    }
+    None
+}
+
+fn sha256_of_file(path: &std::path::Path) -> Result<String, String> {
+    if have_cmd("sha256sum") {
+        let out = Command::new("sha256sum").arg(path).output().map_err(|e| e.to_string())?;
+        if !out.status.success() { return Err("sha256sum failed".to_string()); }
+        let s = String::from_utf8_lossy(&out.stdout);
+        return Ok(s.split_whitespace().next().unwrap_or("").to_string());
+    }
+    if have_cmd("shasum") {
+        let out = Command::new("shasum").args(["-a","256"]).arg(path).output().map_err(|e| e.to_string())?;
+        if !out.status.success() { return Err("shasum failed".to_string()); }
+        let s = String::from_utf8_lossy(&out.stdout);
+        return Ok(s.split_whitespace().next().unwrap_or("").to_string());
+    }
+    Err("no SHA256 tool found (need sha256sum or shasum)".to_string())
+}
+
+fn verify_sha256sum_file(sumfile: &std::path::Path, asset_name: &str, asset_path: &std::path::Path) -> Result<(), String> {
+    let content = std::fs::read_to_string(sumfile).map_err(|e| format!("cannot read SHA256SUMS: {}", e))?;
+    let mut expected = String::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() { continue; }
+        let mut parts = line.split_whitespace();
+        let hash = parts.next().unwrap_or("");
+        let name = parts.next().unwrap_or("").trim_start_matches('*');
+        if name == asset_name { expected = hash.to_string(); break; }
+    }
+    if expected.is_empty() { return Err(format!("checksum entry not found for {}", asset_name)); }
+    let actual = sha256_of_file(asset_path)?;
+    if actual.to_lowercase() != expected.to_lowercase() {
+        return Err(format!("SHA256 mismatch for {} (expected {}, got {})", asset_name, expected, actual));
+    }
+    Ok(())
+}
+
+fn confirm_prompt(msg: &str) -> bool {
+    use std::io::{self, Write};
+    eprint!("{} [y/N] ", msg);
+    io::stderr().flush().ok();
+    let mut line = String::new();
+    if io::stdin().read_line(&mut line).is_err() { return false; }
+    let a = line.trim().to_lowercase();
+    a == "y" || a == "yes"
+}
+
+fn cmd_upgrade(args: &[String]) {
+    let mut check_only = false;
+    let mut force = false;
+    let mut yes = false;
+    let mut version: Option<String> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--check" => check_only = true,
+            "--force" => force = true,
+            "-y" | "--yes" => yes = true,
+            "--version" => {
+                let v = it.next().unwrap_or_else(|| fail_with_hint("missing value for --version", Some("usage: qorxc upgrade [--check] [--force] [-y|--yes] [--version <tag>]")));
+                version = Some(normalize_release_tag(v));
+            }
+            "-h" | "--help" => { println!("{}", upgrade_help_text()); return; }
+            other => fail_with_hint(&format!("unknown option: {}", other), Some("usage: qorxc upgrade [--check] [--force] [-y|--yes] [--version <tag>]")),
+        }
+    }
+
+    let current = normalize_release_tag(VERSION);
+    let target = release_target();
+    let latest_json = match http_get_text("https://api.github.com/repos/RydzzKen/qorxc/releases/latest") {
+        Ok(s) => s,
+        Err(e) => fail_with_hint(&format!("failed to check latest release: {}", e), Some("check your internet connection and make sure curl/wget is installed")),
+    };
+    let latest = json_find_string(&latest_json, "tag_name").unwrap_or_else(|| "unknown".to_string());
+
+    let selected = if let Some(v) = version.clone() { v } else { latest.clone() };
+    let selected_json = if version.is_some() {
+        match find_release_json(&selected) {
+            Ok(s) => s,
+            Err(_) => {
+                let tags = list_release_tags().unwrap_or_default();
+                eprintln!("{} release tag not found: {}", err_prefix(), selected);
+                if !tags.is_empty() {
+                    let mut best: Option<String> = None;
+                    let mut bestd = i64::MAX;
+                    for t in &tags {
+                        let d = version_distance(&selected, t);
+                        if d < bestd { bestd = d; best = Some(t.clone()); }
+                    }
+                    if let Some(b) = best {
+                        if bestd <= 20 && b != selected {
+                            eprintln!();
+                            eprintln!("Did you mean?");
+                            eprintln!("  {}", b);
+                        }
+                    }
+                    eprintln!();
+                    eprintln!("Available versions:");
+                    for (i,t) in tags.iter().enumerate() {
+                        if i == 0 { eprintln!("  {} (latest)", t); } else { eprintln!("  {}", t); }
+                    }
+                }
+                eprintln!();
+                eprintln!("Use `qorxc upgrade --version <tag>` with a valid release tag.");
+                exit(1);
+            }
+        }
+    } else {
+        latest_json.clone()
+    };
+
+    let selected_tag = json_find_string(&selected_json, "tag_name").unwrap_or_else(|| selected.clone());
+    println!("Current version:  {}", current);
+    println!("Latest release:   {}{}", latest, if latest!="unknown"{" (latest)"} else {""});
+    if version.is_some() { println!("Selected release: {}", selected_tag); }
+    println!("Target:           {}", target);
+    println!();
+
+    if check_only {
+        match semver_cmp(&current, &latest) {
+            -1 => { println!("Update available: {} -> {}", current, latest); println!("Run `qorxc upgrade` to install."); }
+            0 => { println!("qorxc is already up to date."); }
+            _ => { println!("Current version is newer than latest release ({} > {}).", current, latest); }
+        }
+        return;
+    }
+
+    let cmp_sel = semver_cmp(&current, &selected_tag);
+    if cmp_sel == 0 && !force {
+        println!("qorxc is already up to date.");
+        println!("Use --force to reinstall the same version.");
+        return;
+    }
+    if cmp_sel == 1 && !force {
+        println!("Selected version is older than current version ({} -> {}).", current, selected_tag);
+        println!("Downgrade requires --force.");
+        return;
+    }
+    if cmp_sel == -1 && version.is_none() {
+        // normal upgrade
+    }
+
+    let asset_name = format!("qorxc-{}-{}.tar.gz", selected_tag, target);
+    let sums_name = "SHA256SUMS".to_string();
+    let asset_url = release_asset_url(&selected_json, &asset_name).unwrap_or_else(|| format!("https://github.com/RydzzKen/qorxc/releases/download/{}/{}", selected_tag, asset_name));
+    let sums_url = release_asset_url(&selected_json, &sums_name).unwrap_or_else(|| format!("https://github.com/RydzzKen/qorxc/releases/download/{}/SHA256SUMS", selected_tag));
+
+    if cmp_sel == 0 && force { println!("Reinstall requested with --force."); }
+    if cmp_sel == 1 && force { println!("Downgrade requested with --force."); }
+
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("qorxc"));
+    let install_path = exe.canonicalize().unwrap_or(exe);
+    if !yes {
+        let ok = confirm_prompt(&format!("Install qorxc {} to {}?", selected_tag, install_path.display()));
+        if !ok { println!("Cancelled."); return; }
+    }
+
+    let tmp = std::env::temp_dir().join(format!("qorxc-upgrade-{}-{}", std::process::id(), selected_tag.trim_start_matches('v')));
+    let _ = std::fs::create_dir_all(&tmp);
+    let asset_path = tmp.join(&asset_name);
+    let sums_path = tmp.join(&sums_name);
+
+    println!("Downloading: {}", asset_name);
+    if let Err(e) = download_file(&asset_url, &asset_path) { let _ = std::fs::remove_dir_all(&tmp); fail_with_hint(&e, Some("check your internet connection and release assets")); }
+    println!("Downloading: {}", sums_name);
+    if let Err(e) = download_file(&sums_url, &sums_path) { let _ = std::fs::remove_dir_all(&tmp); fail_with_hint(&e, Some("check your internet connection and release assets")); }
+    print!("Verifying SHA256... ");
+    use std::io::{self, Write};
+    io::stdout().flush().ok();
+    if let Err(e) = verify_sha256sum_file(&sums_path, &asset_name, &asset_path) { let _ = std::fs::remove_dir_all(&tmp); fail_with_hint(&e, Some("the downloaded file may be corrupted; try again")); }
+    println!("ok");
+
+    let extract_dir = tmp.join("extract");
+    let _ = std::fs::create_dir_all(&extract_dir);
+    let tar_status = Command::new("tar").arg("-xzf").arg(&asset_path).arg("-C").arg(&extract_dir).status();
+    match tar_status {
+        Ok(st) if st.success() => {}
+        _ => { let _ = std::fs::remove_dir_all(&tmp); fail_with_hint("failed to extract release archive (need `tar`)", Some("install tar and try again")); }
+    }
+    let mut new_bin = extract_dir.join("qorxc");
+    if !new_bin.exists() {
+        // release archives may contain a versioned directory
+        let nested = extract_dir.join(format!("qorxc-{}-{}", selected_tag, target)).join("qorxc");
+        if nested.exists() {
+            new_bin = nested;
+        } else {
+            // fallback: search one level deep
+            if let Ok(rd) = std::fs::read_dir(&extract_dir) {
+                for ent in rd.flatten() {
+                    let cand = ent.path().join("qorxc");
+                    if cand.exists() { new_bin = cand; break; }
+                }
+            }
+        }
+    }
+    if !new_bin.exists() { let _ = std::fs::remove_dir_all(&tmp); fail_with_hint("archive did not contain `qorxc` binary", Some("check the release asset contents")); }
+
+    let backup = install_path.with_extension("old");
+    let tmp_install = install_path.with_extension("new");
+    if tmp_install.exists() { let _ = std::fs::remove_file(&tmp_install); }
+    std::fs::copy(&new_bin, &tmp_install).unwrap_or_else(|e| { let _ = std::fs::remove_dir_all(&tmp); fail_with_hint(&format!("cannot write {}: {}", tmp_install.display(), e), Some("check permissions for the install location; you may need to run with appropriate permissions")); });
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_install, std::fs::Permissions::from_mode(0o755));
+    }
+    if install_path.exists() {
+        let _ = std::fs::rename(&install_path, &backup);
+    }
+    std::fs::rename(&tmp_install, &install_path).unwrap_or_else(|e| {
+        // try restore
+        if backup.exists() { let _ = std::fs::rename(&backup, &install_path); }
+        let _ = std::fs::remove_dir_all(&tmp);
+        fail_with_hint(&format!("cannot install to {}: {}", install_path.display(), e), Some("check permissions for the install location; you may need to run with appropriate permissions"));
+    });
+    let _ = std::fs::remove_file(&backup);
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let verb = if cmp_sel == 0 { "Reinstalled" } else if cmp_sel == 1 { "Downgraded" } else { "Upgraded" };
+    println!("{} qorxc: {} -> {}", verb, current, selected_tag);
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
@@ -1030,6 +1424,11 @@ fn main() {
     }
     if args[0] == "--help-std" {
         println!("{}", std_help_text(color_stdout()));
+        return;
+    }
+    if args[0] == "upgrade" {
+        let rest = args[1..].to_vec();
+        cmd_upgrade(&rest);
         return;
     }
 
