@@ -77,21 +77,32 @@ fn fail_with_help(msg: &str) -> ! {
     exit(1)
 }
 
+fn default_host_triple() -> String {
+    if cfg!(all(target_arch = "aarch64", target_os = "android")) {
+        "aarch64-unknown-linux-android24".to_string()
+    } else if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
+        "aarch64-unknown-linux-gnu".to_string()
+    } else if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        "x86_64-unknown-linux-gnu".to_string()
+    } else if cfg!(all(target_arch = "x86_64", target_os = "windows")) {
+        "x86_64-pc-windows-gnu".to_string()
+    } else if cfg!(all(target_arch = "i686", target_os = "linux")) {
+        "i686-unknown-linux-gnu".to_string()
+    } else {
+        "x86_64-unknown-linux-gnu".to_string()
+    }
+}
+
 fn target_triple() -> String {
-    Command::new("clang")
-        .arg("-dumpmachine")
-        .output()
-        .ok()
-        .and_then(|o| {
+    if let Some(clang) = find_tool("clang") {
+        if let Ok(o) = Command::new(&clang).arg("-dumpmachine").output() {
             if o.status.success() {
-                String::from_utf8(o.stdout).ok()
-            } else {
-                None
+                let s = String::from_utf8(o.stdout).unwrap_or_default().trim().to_string();
+                if !s.is_empty() { return s; }
             }
-        })
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| String::from("x86_64-pc-linux-gnu"))
+        }
+    }
+    default_host_triple()
 }
 
 fn bundled_modules() -> Vec<(&'static str, &'static str, &'static str)> {
@@ -563,13 +574,44 @@ fn cmd_std(args: &[String]) {
     }
 }
 
+fn command_works(cmd: &str) -> bool {
+    Command::new(cmd)
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok()
+        || Command::new(cmd)
+            .arg("-v")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok()
+}
+
+fn find_tool(name: &str) -> Option<String> {
+    if let Ok(dir) = std::env::var("QORX_LLVM_TOOLS") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            let p = std::path::PathBuf::from(dir).join(name);
+            if p.is_file() {
+                let s = p.to_string_lossy().to_string();
+                if command_works(&s) {
+                    return Some(s);
+                }
+            }
+        }
+    }
+    if command_works(name) {
+        return Some(name.to_string());
+    }
+    None
+}
+
 fn find_cmd(candidates: &[&str]) -> Option<String> {
     for c in candidates {
-        if Command::new(c).arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok() {
-            return Some((*c).to_string());
-        }
-        if Command::new(c).arg("-v").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok() {
-            return Some((*c).to_string());
+        if let Some(p) = find_tool(c) {
+            return Some(p);
         }
     }
     None
@@ -582,11 +624,57 @@ fn first_existing(paths: &[String]) -> Option<String> {
     None
 }
 
-fn link_object(obj: &std::path::Path, out: &std::path::Path, triple: &str, strip: bool) {
-    let linker = find_cmd(&["ld.lld", "ld"]).unwrap_or_else(|| fail_with_hint(
-        "no linker found (required to link)",
-        Some("install LLVM lld (`ld.lld`) or a system linker, or use --emit-llvm/--freestanding"),
+fn link_with_clang(obj: &std::path::Path, out: &std::path::Path, triple: &str, strip: bool, clang: &str) {
+    let mut cmd = Command::new(clang);
+    cmd.arg(obj).arg("-o").arg(out).arg("-target").arg(triple);
+    if strip { cmd.arg("-Wl,--strip-all").arg("-Wl,--build-id=none"); }
+    if triple.contains("windows-gnu") {
+        let mingw_arch = if triple.starts_with("x86_64") { "x86_64-w64-mingw32" }
+            else if triple.starts_with("i686") { "i686-w64-mingw32" }
+            else if triple.starts_with("aarch64") { "aarch64-w64-mingw32" }
+            else { "" };
+        if !mingw_arch.is_empty() {
+            let sysroot = std::path::PathBuf::from(format!("/usr/{}", mingw_arch));
+            if sysroot.exists() { cmd.arg(format!("--sysroot={}", sysroot.display())); }
+            let gcc = format!("{}-gcc", mingw_arch);
+            if let Ok(outp) = Command::new(&gcc).arg("-print-libgcc-file-name").output() {
+                if outp.status.success() {
+                    let p = String::from_utf8_lossy(&outp.stdout).trim().to_string();
+                    if !p.is_empty() {
+                        let libdir = std::path::Path::new(&p).parent().map(|d| d.to_path_buf());
+                        if let Some(dir) = libdir { if dir.exists() { cmd.arg("-L").arg(dir); } }
+                    }
+                }
+            }
+        }
+    }
+    let status = cmd.status().unwrap_or_else(|_| fail_with_hint(
+        "failed to run clang for linking",
+        Some("check that `clang` is executable, or set QORX_LLVM_TOOLS to the LLVM bin directory"),
     ));
+    if !status.success() {
+        fail_with_hint(
+            "clang failed while linking",
+            Some("inspect the linker diagnostics above, or use --emit-llvm to inspect the generated IR"),
+        );
+    }
+}
+
+fn link_object(obj: &std::path::Path, out: &std::path::Path, triple: &str, strip: bool) {
+    let linker = find_cmd(&["ld.lld", "ld"]);
+    let linker = match linker {
+        Some(l) => l,
+        None => {
+            if let Some(clang) = find_tool("clang") {
+                link_with_clang(obj, out, triple, strip, &clang);
+                return;
+            }
+            fail_with_hint(
+                "no linker found (required to link)",
+                Some("install LLVM lld (`ld.lld`) or a system linker, set QORX_LLVM_TOOLS to the LLVM bin directory, or use --emit-llvm/--freestanding"),
+            );
+        }
+    };
 
     let mut cmd = Command::new(&linker);
     let mut is_android = triple.contains("android");
@@ -1234,16 +1322,22 @@ fn main() {
         out.with_extension("o")
     };
 
-    let mut emitted = false;
+    let llc_path = find_tool("llc");
+    let clang_path = find_tool("clang");
+
     if freestanding {
-        let mut llc = Command::new("llc");
-        llc.arg("-filetype=obj");
-        llc.arg(format!("-mtriple={}", triple));
-        if release { llc.arg("-O2"); }
-        llc.arg(&ll).arg("-o").arg(&obj);
-        let st = llc.status().unwrap_or_else(|_| fail_with_hint(
-            "llc not found (required to emit object files)",
-            Some("install LLVM tools and make sure `llc` is available on PATH, or use --emit-llvm to inspect the generated IR"),
+        let llc = llc_path.clone().unwrap_or_else(|| fail_with_hint(
+            "llc not found (required to emit freestanding object files)",
+            Some("install LLVM tools, set QORX_LLVM_TOOLS to the LLVM bin directory, or use --emit-llvm to inspect the generated IR"),
+        ));
+        let mut cmd = Command::new(&llc);
+        cmd.arg("-filetype=obj");
+        cmd.arg(format!("-mtriple={}", triple));
+        if release { cmd.arg("-O2"); }
+        cmd.arg(&ll).arg("-o").arg(&obj);
+        let st = cmd.status().unwrap_or_else(|_| fail_with_hint(
+            "failed to run llc",
+            Some("check that `llc` is executable, or set QORX_LLVM_TOOLS to the LLVM bin directory"),
         ));
         if !st.success() {
             fail_with_hint(
@@ -1251,19 +1345,17 @@ fn main() {
                 Some("inspect the llc diagnostics above, check that the target is supported by your LLVM installation, or use --emit-llvm to inspect the generated IR"),
             );
         }
-        emitted = true;
     } else {
         // Prefer clang for hosted IR->object emission for compatibility; fall back to llc.
-        let have_clang = Command::new("clang").arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok();
-        if have_clang {
-            let mut cc = Command::new("clang");
+        if let Some(clang) = clang_path.clone() {
+            let mut cc = Command::new(&clang);
             cc.arg("-c").arg("-x").arg("ir").arg(&ll).arg("-o").arg(&obj);
             cc.arg("-target").arg(&triple);
             if !triple.contains("windows") { cc.arg("-fPIC"); }
             if release { cc.arg("-O2"); }
             let st = cc.status().unwrap_or_else(|_| fail_with_hint(
-                "clang not found (required to emit object files)",
-                Some("install clang or LLVM llc, or use --emit-llvm to inspect the generated IR"),
+                "failed to run clang for object emission",
+                Some("check that `clang` is executable, or set QORX_LLVM_TOOLS to the LLVM bin directory"),
             ));
             if !st.success() {
                 fail_with_hint(
@@ -1271,18 +1363,16 @@ fn main() {
                     Some("inspect the clang diagnostics above, check that the target toolchain is installed, or use --emit-llvm to inspect the generated IR"),
                 );
             }
-            emitted = true;
-        }
-        if !emitted {
-            let mut llc = Command::new("llc");
-            llc.arg("-filetype=obj");
-            llc.arg(format!("-mtriple={}", triple));
-            if !triple.contains("windows") { llc.arg("--relocation-model=pic"); }
-            if release { llc.arg("-O2"); }
-            llc.arg(&ll).arg("-o").arg(&obj);
-            let st = llc.status().unwrap_or_else(|_| fail_with_hint(
-                "llc not found (required to emit object files)",
-                Some("install LLVM tools and make sure `llc` is available on PATH, or use --emit-llvm to inspect the generated IR"),
+        } else if let Some(llc) = llc_path.clone() {
+            let mut cmd = Command::new(&llc);
+            cmd.arg("-filetype=obj");
+            cmd.arg(format!("-mtriple={}", triple));
+            if !triple.contains("windows") { cmd.arg("--relocation-model=pic"); }
+            if release { cmd.arg("-O2"); }
+            cmd.arg(&ll).arg("-o").arg(&obj);
+            let st = cmd.status().unwrap_or_else(|_| fail_with_hint(
+                "failed to run llc",
+                Some("check that `llc` is executable, or set QORX_LLVM_TOOLS to the LLVM bin directory"),
             ));
             if !st.success() {
                 fail_with_hint(
@@ -1290,6 +1380,11 @@ fn main() {
                     Some("inspect the llc diagnostics above, check that the target is supported by your LLVM installation, or use --emit-llvm to inspect the generated IR"),
                 );
             }
+        } else {
+            fail_with_hint(
+                "no tool found to emit object files (need `clang` or `llc`)",
+                Some("install clang or LLVM tools, set QORX_LLVM_TOOLS to the LLVM bin directory, or use --emit-llvm to inspect the generated IR"),
+            );
         }
     }
 

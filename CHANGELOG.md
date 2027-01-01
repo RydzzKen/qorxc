@@ -10,6 +10,18 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 - Unified Rust and selfhost diagnostic/help formatting: labels use `Error[E...]:` / `Warning[W...]:` in bright red/yellow, spans and source snippets are colored, `= help:` hints are cyan, CLI help/output is aligned and colorized, and color follows TTY + `NO_COLOR` behavior (empty `NO_COLOR` does not disable color).
 - Expanded actionable `= help:` hints for common lexer, parser, CLI, semantic, and codegen errors; the selfhost compiler now emits coded semantic diagnostics with source spans and help text.
 
+## [0.3.2] - 2027-01-01
+
+### Added
+- M11a: `llc -filetype=obj` object emission path for freestanding and hosted builds (with clang compatibility fallback for hosted object emission).
+- M11b: hosted linking via `ld.lld`/system linker (no clang link step), with Termux/Android and Linux GNU CRT/lib path handling and Windows GNU (mingw-w64) best-effort support.
+- M11c: LLVM tool discovery via `QORX_LLVM_TOOLS` and `PATH`, with actionable diagnostics and clang fallback when required tools are unavailable.
+- M11d: no-`clang`-in-`PATH` driver tests for normal and freestanding builds (Rust and selfhost compilers).
+
+### Changed
+- Host target detection now falls back when `clang -dumpmachine` is unavailable (Rust and selfhost compilers).
+- Archived `PRD.md` to `docs/archive/PRD.md` and updated documentation references.
+
 ## [0.3.1] - 2026-12-31
 
 ### Added

@@ -2554,7 +2554,7 @@ grep -q "Usage:" "$tmpdir/hs_e1_help.out" || fail "selfhost E1 help usage"
 grep -q "qorxc build" "$tmpdir/hs_e1_help.out" || fail "selfhost E1 help package commands"
 grep -q -- "--freestanding" "$tmpdir/hs_e1_help.out" || fail "selfhost E1 help options"
 hs_e1_version="$("$tmpdir/qorxselfc" --version 2>&1)"
-assert_eq "selfhost E1 version" "qorxc 0.3.1" "$hs_e1_version"
+assert_eq "selfhost E1 version" "qorxc 0.3.2" "$hs_e1_version"
 
 set +e
 env -u QORX_SELFHOST_INPUT -u QORX_SELFHOST_OUT "$tmpdir/qorxselfc" --bogus >"$tmpdir/hs_e1_bogus.out" 2>"$tmpdir/hs_e1_bogus.err"
@@ -2973,7 +2973,7 @@ echo "$hs_e4_install" | grep -q "installed qorxc (selfhost) to $hs_e4_prefix/bin
 [ -x "$hs_e4_prefix/bin/qorxc" ] || fail "selfhost E4 installed binary"
 [ -f "$hs_e4_prefix/share/qorx/std/process.qrx" ] || fail "selfhost E4 installed std process.qrx"
 [ -f "$hs_e4_prefix/share/qorx/std/core/simd.qrx" ] || fail "selfhost E4 installed std core/simd.qrx"
-assert_eq "selfhost E4 installed version" "qorxc 0.3.1" "$("$hs_e4_prefix/bin/qorxc" --version 2>&1)"
+assert_eq "selfhost E4 installed version" "qorxc 0.3.2" "$("$hs_e4_prefix/bin/qorxc" --version 2>&1)"
 
 hs_e4_work="$tmpdir/hs_e4_work"
 hs_e4_home="$tmpdir/hs_e4_home"
@@ -3184,6 +3184,69 @@ if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
 else
   pass "cargo test skipped (cargo unavailable)"
 fi
+
+echo "== m11 llc+lld driver (no clang in PATH) =="
+run_m11d_checks() {
+  local name="$1" compiler="$2"
+  local work="$tmpdir/m11d-$name"
+  mkdir -p "$work"
+
+  local llc_path ld_path
+  llc_path="$(command -v llc 2>/dev/null || true)"
+  ld_path="$(command -v ld.lld 2>/dev/null || command -v ld 2>/dev/null || true)"
+  if [ -z "$llc_path" ] || [ -z "$ld_path" ]; then
+    echo "SKIP: $name M11d no-clang driver (llc/lld not found)"
+    return 0
+  fi
+
+  local tooldir noclang
+  tooldir="$(dirname "$llc_path")"
+  noclang="$work/bin"
+  mkdir -p "$noclang"
+  local f base
+  for f in "$tooldir"/*; do
+    base="$(basename "$f")"
+    case "$base" in
+      clang*|*clang*) continue ;;
+    esac
+    ln -sf "$f" "$noclang/$base" 2>/dev/null || true
+  done
+  # ensure common system tools are available if needed
+  for f in /usr/bin/env /usr/bin/sh /bin/sh; do
+    [ -e "$f" ] || continue
+    base="$(basename "$f")"
+    [ -e "$noclang/$base" ] || ln -sf "$f" "$noclang/$base" 2>/dev/null || true
+  done
+
+  if env PATH="$noclang" command -v clang >/dev/null 2>&1; then
+    echo "SKIP: $name M11d no-clang driver (clang still present in restricted PATH)"
+    return 0
+  fi
+
+  cat > "$work/hello.qrx" << 'Q'
+fn main() -> i32 {
+    println "m11d-ok"
+    return 0
+}
+Q
+
+  env PATH="$noclang" "$compiler" "$work/hello.qrx" -o "$work/hello" >/dev/null 2>"$work/hello.err"
+  [ -x "$work/hello" ] || fail "$name M11d hosted build without clang"
+  "$work/hello" > "$work/hello.out"
+  assert_eq "$name M11d hosted run without clang" "m11d-ok" "$(cat "$work/hello.out")"
+
+  cat > "$work/freestanding.qrx" << 'Q'
+fn main() -> i32 {
+    return 0
+}
+Q
+  env PATH="$noclang" "$compiler" "$work/freestanding.qrx" --freestanding -o "$work/freestanding.o" >/dev/null 2>"$work/free.err"
+  [ -s "$work/freestanding.o" ] || fail "$name M11d freestanding object without clang"
+  pass "$name M11d no-clang driver"
+}
+
+run_m11d_checks rust "$QORXC"
+run_m11d_checks selfhost "$tmpdir/qorxselfc"
 
 echo "all tests passed"
 
