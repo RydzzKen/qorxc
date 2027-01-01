@@ -22,16 +22,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y wget lsb-release software-properties-common gnupg
           wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 18
-          sudo apt-get install -y clang-18 lld-18 mingw-w64
+          sudo apt-get install -y clang-18 lld-18 llvm-18 mingw-w64
           sudo ln -sf /usr/bin/clang-18 /usr/bin/clang
           sudo ln -sf /usr/bin/clang++-18 /usr/bin/clang++
           sudo ln -sf /usr/bin/ld.lld-18 /usr/bin/ld.lld
+          sudo ln -sf /usr/bin/llc-18 /usr/bin/llc
 
       - name: Show tool versions
         run: |
           rustc --version
           cargo --version
           clang --version | head -n 1
+          llc --version | head -n 2
           x86_64-w64-mingw32-gcc --version | head -n 1
 
       - name: Run tests
