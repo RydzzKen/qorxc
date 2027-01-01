@@ -886,6 +886,20 @@ fn main() {
         }
     }
 
+    if !freestanding && !emit {
+        let has_main = prog.funcs.iter().any(|f| f.name == "main");
+        if !has_main {
+            let d = diag::Diag::new(
+                "E109",
+                "missing `main` function",
+                diag::Span { start: 0, end: 0 },
+            )
+            .with_help("define an entry point: `fn main() -> i32 { ... }` (or use `--freestanding` for object-only builds without a C runtime entry point)");
+            d.print(&shown_input, &src);
+            exit(1);
+        }
+    }
+
     let source_id = if obf.enabled() { Some(shown_input.clone()) } else { None };
     let ir = match codegen::generate(&prog, &triple, freestanding, source_id.as_deref(), obf_strings) {
         Ok(ir) => ir,

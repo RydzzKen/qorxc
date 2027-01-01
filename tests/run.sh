@@ -1747,6 +1747,27 @@ grep -Fq "= help: return a value of the declared type" "$tmpdir/diag_sem_ret_sh.
 grep -Fq "= help: return a value of the declared type" "$tmpdir/diag_sem_ret_rust.out" || fail "Rust missing return help"
 pass "semantic diagnostic codes, spans, and help"
 
+cat >"$tmpdir/diag_nomain.qrx" << 'Q'
+fn hello() -> i32 { return 0 }
+Q
+set +e
+env NO_COLOR=1 "$QORXC" "$tmpdir/diag_nomain.qrx" -o "$tmpdir/diag_nomain_out" >"$tmpdir/diag_nomain_rust.out" 2>&1
+diag_rc=$?
+env NO_COLOR=1 "$tmpdir/qorxselfc" "$tmpdir/diag_nomain.qrx" -o "$tmpdir/diag_nomain_sh_out" >"$tmpdir/diag_nomain_sh.out" 2>&1
+diag_sh_rc=$?
+set -e
+[ "$diag_rc" -ne 0 ] || fail "Rust missing main should fail"
+[ "$diag_sh_rc" -ne 0 ] || fail "selfhost missing main should fail"
+grep -Fq "Error[E109]: missing \`main\` function" "$tmpdir/diag_nomain_rust.out" || fail "Rust missing main diagnostic"
+grep -Fq "Error[E109]: missing \`main\` function" "$tmpdir/diag_nomain_sh.out" || fail "selfhost missing main diagnostic"
+grep -Fq "= help:" "$tmpdir/diag_nomain_rust.out" || fail "Rust missing main help"
+grep -Fq "= help:" "$tmpdir/diag_nomain_sh.out" || fail "selfhost missing main help"
+"$QORXC" "$tmpdir/diag_nomain.qrx" --emit-llvm -o "$tmpdir/diag_nomain_emit" >/dev/null 2>&1 || fail "missing main allowed with --emit-llvm"
+"$QORXC" "$tmpdir/diag_nomain.qrx" --freestanding -o "$tmpdir/diag_nomain.o" >/dev/null 2>&1 || fail "missing main allowed with --freestanding"
+"$tmpdir/qorxselfc" "$tmpdir/diag_nomain.qrx" --emit-llvm -o "$tmpdir/diag_nomain_emit_sh" >/dev/null 2>&1 || fail "selfhost missing main allowed with --emit-llvm"
+"$tmpdir/qorxselfc" "$tmpdir/diag_nomain.qrx" --freestanding -o "$tmpdir/diag_nomain_sh.o" >/dev/null 2>&1 || fail "selfhost missing main allowed with --freestanding"
+pass "missing main diagnostic"
+
 echo "== selfhost codegen parity (M8d5-C) =="
 # M8d5-C: LLVM codegen parity for struct/enum/match/ptr/arrays/slices/casts/calls/extern
 cat > "$tmpdir/hs_m8d5c.qrx" << 'Q'
