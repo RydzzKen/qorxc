@@ -131,7 +131,7 @@ pub fn lex(src: &str) -> Result<(Vec<Token>, Vec<Diag>), Diag> {
                 let ch = match at(i) {
                     None | Some('\n') | Some('\'') => {
                         let span = Span { start, end: here + 1 };
-                        return Err(Diag::new("E008", "unterminated character literal", span));
+                        return Err(Diag::new("E008", "unterminated character literal", span).with_help("close the character literal with `'`"));
                     }
                     Some('\\') => {
                         let esc = match at(i + 1) {
@@ -144,7 +144,7 @@ pub fn lex(src: &str) -> Result<(Vec<Token>, Vec<Diag>), Diag> {
                             Some('\\') => '\\',
                             _ => {
                                 let span = Span { start: here, end: here + 1 };
-                                return Err(Diag::new("E003", "unknown escape sequence", span));
+                                return Err(Diag::new("E003", "unknown escape sequence", span).with_help("supported escapes are `\\n`, `\\t`, `\\r`, `\\0`, `\\\"`, `\\'`, and `\\\\`"));
                             }
                         };
                         i += 2;
@@ -171,7 +171,7 @@ pub fn lex(src: &str) -> Result<(Vec<Token>, Vec<Diag>), Diag> {
                     match at(i) {
                         None | Some('\n') => {
                             let span = Span { start, end: here };
-                            return Err(Diag::new("E002", "unterminated string", span));
+                            return Err(Diag::new("E002", "unterminated string", span).with_help("close the string with `\"`; strings cannot span multiple lines"));
                         }
                         Some('"') => { i += 1; break; }
                         Some('\\') => {
@@ -184,7 +184,7 @@ pub fn lex(src: &str) -> Result<(Vec<Token>, Vec<Diag>), Diag> {
                                 Some('\\') => '\\',
                                 _ => {
                                     let span = Span { start: here, end: here + 1 };
-                                    return Err(Diag::new("E003", "unknown escape sequence", span));
+                                    return Err(Diag::new("E003", "unknown escape sequence", span).with_help("supported escapes are `\\n`, `\\t`, `\\r`, `\\0`, `\\\"`, `\\'`, and `\\\\`"));
                                 }
                             });
                             i += 2;
@@ -202,7 +202,7 @@ pub fn lex(src: &str) -> Result<(Vec<Token>, Vec<Diag>), Diag> {
                             let valid = name.chars().next().map_or(false, |c| !c.is_ascii_digit());
                             if !valid || at(i) != Some('}') {
                                 let span = Span { start: here, end: pos(i) };
-                                return Err(Diag::new("E005", "`{...}` must contain a variable name", span));
+                                return Err(Diag::new("E005", "`{...}` must contain a variable name", span).with_help("use `{name}` with a valid identifier, or `{{` to write a literal `{`"));
                             }
                             let name_end = pos(i);
                             i += 1;
@@ -213,7 +213,7 @@ pub fn lex(src: &str) -> Result<(Vec<Token>, Vec<Diag>), Diag> {
                         }
                         Some('}') => {
                             let span = Span { start: here, end: here + 1 };
-                            return Err(Diag::new("E006", "write `}}` to print `}`", span));
+                            return Err(Diag::new("E006", "write `}}` to print `}`", span).with_help("a single `}` is reserved for interpolation; use `}}` for a literal brace"));
                         }
                         Some(c) => { lit.push(c); i += 1; }
                     }
@@ -242,10 +242,10 @@ pub fn lex(src: &str) -> Result<(Vec<Token>, Vec<Diag>), Diag> {
                     (10, clean.as_str())
                 };
                 if digits.is_empty() {
-                    return Err(Diag::new("E007", "invalid number", span));
+                    return Err(Diag::new("E007", "invalid number", span).with_help("use a decimal, `0x` hex, `0b` binary, or `0o` octal literal"));
                 }
                 let n = u64::from_str_radix(digits, base)
-                    .map_err(|_| Diag::new("E007", "invalid number", span))?;
+                    .map_err(|_| Diag::new("E007", "invalid number", span).with_help("check the digits for this number base and remove invalid characters"))?;
                 Tok::Int(n)
             }
             c if c.is_ascii_alphabetic() || c == '_' => {
@@ -258,7 +258,7 @@ pub fn lex(src: &str) -> Result<(Vec<Token>, Vec<Diag>), Diag> {
             }
             other => {
                 let span = Span { start, end: start + other.len_utf8() };
-                return Err(Diag::new("E001", format!("unknown character `{}`", other), span));
+                return Err(Diag::new("E001", format!("unknown character `{}`", other), span).with_help("remove the character or replace it with a valid Qorx token"));
             }
         };
         out.push(Token { tok, span: Span { start, end: pos(i) } });

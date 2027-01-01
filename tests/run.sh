@@ -1602,6 +1602,151 @@ if ! grep -q "returns no value" /tmp/qorxselfc_sem4.log; then
 fi
 pass "selfhost semantic return check"
 
+echo "== diagnostic and help formatting parity =="
+# Unified colored diagnostic labels/help and aligned help text in Rust and selfhost.
+"$QORXC" --help >"$tmpdir/diag_help_rust.out" 2>&1
+"$tmpdir/qorxselfc" --help >"$tmpdir/diag_help_sh.out" 2>&1
+cmp -s "$tmpdir/diag_help_rust.out" "$tmpdir/diag_help_sh.out" || fail "plain --help parity"
+grep -Fq "qorxc std" "$tmpdir/diag_help_rust.out" || fail "help mentions std"
+grep -Fq "  qorxc new <dir>                  Create a new package" "$tmpdir/diag_help_rust.out" || fail "help new alignment"
+grep -Fq "  --release          Optimize output (-O2)" "$tmpdir/diag_help_rust.out" || fail "help release alignment"
+"$QORXC" std --help >"$tmpdir/diag_std_help_rust.out" 2>&1
+"$tmpdir/qorxselfc" std --help >"$tmpdir/diag_std_help_sh.out" 2>&1
+cmp -s "$tmpdir/diag_std_help_rust.out" "$tmpdir/diag_std_help_sh.out" || fail "plain std --help parity"
+grep -Fq "qorxc std — standard library tooling" "$tmpdir/diag_std_help_rust.out" || fail "std help em dash"
+grep -Fq "  qorxc std which <module>             Show where a module resolves from" "$tmpdir/diag_std_help_rust.out" || fail "std help which alignment"
+pass "help text parity and alignment"
+
+tty_capture() {
+  local out="$1"
+  shift
+  local cmd
+  printf -v cmd '%q ' "$@"
+  env -u NO_COLOR script -qec "$cmd" /dev/null >"$out" 2>&1 || true
+}
+tty_capture "$tmpdir/diag_help_rust_ansi.out" "$QORXC" --help
+tty_capture "$tmpdir/diag_help_sh_ansi.out" "$tmpdir/qorxselfc" --help
+cmp -s "$tmpdir/diag_help_rust_ansi.out" "$tmpdir/diag_help_sh_ansi.out" || fail "ANSI --help parity"
+grep -Fq $'\x1b[1;36mqorxc\x1b[0m' "$tmpdir/diag_help_rust_ansi.out" || fail "help cyan accent"
+grep -Fq $'\x1b[32m--release\x1b[0m' "$tmpdir/diag_help_rust_ansi.out" || fail "help green option"
+grep -Fq $'\x1b[33m<dir>\x1b[0m' "$tmpdir/diag_help_rust_ansi.out" || fail "help yellow placeholder"
+tty_capture "$tmpdir/diag_std_help_rust_ansi.out" "$QORXC" std --help
+tty_capture "$tmpdir/diag_std_help_sh_ansi.out" "$tmpdir/qorxselfc" std --help
+cmp -s "$tmpdir/diag_std_help_rust_ansi.out" "$tmpdir/diag_std_help_sh_ansi.out" || fail "ANSI std --help parity"
+pass "colored help parity"
+
+cat >"$tmpdir/diag_badval.qrx" << 'Q'
+fn main() -> i32 {
+    let x = ?
+    return 0
+}
+Q
+set +e
+env -u NO_COLOR "$QORXC" "$tmpdir/diag_badval.qrx" >"$tmpdir/diag_err_rust.out" 2>&1
+diag_rc=$?
+env -u NO_COLOR "$tmpdir/qorxselfc" "$tmpdir/diag_badval.qrx" >"$tmpdir/diag_err_sh.out" 2>&1
+diag_sh_rc=$?
+set -e
+[ "$diag_rc" -ne 0 ] || fail "Rust parser diagnostic should fail"
+[ "$diag_sh_rc" -ne 0 ] || fail "selfhost parser diagnostic should fail"
+cmp -s "$tmpdir/diag_err_rust.out" "$tmpdir/diag_err_sh.out" || fail "plain parser diagnostic parity"
+if grep -q $'\x1b' "$tmpdir/diag_err_rust.out"; then fail "non-TTY diagnostic has ANSI"; fi
+if grep -q $'\x1b' "$tmpdir/diag_err_sh.out"; then fail "selfhost non-TTY diagnostic has ANSI"; fi
+grep -Fq "Error[E013]: expected a value" "$tmpdir/diag_err_rust.out" || fail "parser error label"
+grep -Fq -- "--> $tmpdir/diag_badval.qrx:2:13" "$tmpdir/diag_err_rust.out" || fail "parser error span"
+grep -Fq "= help: expected an expression" "$tmpdir/diag_err_rust.out" || fail "parser error help"
+pass "plain parser diagnostic parity"
+
+tty_capture "$tmpdir/diag_err_rust_ansi.out" "$QORXC" "$tmpdir/diag_badval.qrx"
+tty_capture "$tmpdir/diag_err_sh_ansi.out" "$tmpdir/qorxselfc" "$tmpdir/diag_badval.qrx"
+cmp -s "$tmpdir/diag_err_rust_ansi.out" "$tmpdir/diag_err_sh_ansi.out" || fail "ANSI parser diagnostic parity"
+grep -Fq $'\x1b[1;91mError[E013]:\x1b[0m expected a value' "$tmpdir/diag_err_rust_ansi.out" || fail "ANSI error label"
+grep -Fq $'\x1b[1;34m-->\x1b[0m' "$tmpdir/diag_err_rust_ansi.out" || fail "ANSI span arrow"
+grep -Fq $'\x1b[1;36m= help:\x1b[0m' "$tmpdir/diag_err_rust_ansi.out" || fail "ANSI help label"
+pass "colored parser diagnostic parity"
+
+# NO_COLOR disables color only when non-empty; empty behaves like unset.
+tty_capture "$tmpdir/diag_nocolor_rust.out" env NO_COLOR=1 "$QORXC" "$tmpdir/diag_badval.qrx"
+tty_capture "$tmpdir/diag_nocolor_sh.out" env NO_COLOR=1 "$tmpdir/qorxselfc" "$tmpdir/diag_badval.qrx"
+if grep -q $'\x1b' "$tmpdir/diag_nocolor_rust.out"; then fail "Rust NO_COLOR=1 still colored"; fi
+if grep -q $'\x1b' "$tmpdir/diag_nocolor_sh.out"; then fail "selfhost NO_COLOR=1 still colored"; fi
+tty_capture "$tmpdir/diag_emptycolor_rust.out" env NO_COLOR= "$QORXC" "$tmpdir/diag_badval.qrx"
+tty_capture "$tmpdir/diag_emptycolor_sh.out" env NO_COLOR= "$tmpdir/qorxselfc" "$tmpdir/diag_badval.qrx"
+grep -Fq $'\x1b[1;91mError[E013]:\x1b[0m' "$tmpdir/diag_emptycolor_rust.out" || fail "Rust empty NO_COLOR should color"
+grep -Fq $'\x1b[1;91mError[E013]:\x1b[0m' "$tmpdir/diag_emptycolor_sh.out" || fail "selfhost empty NO_COLOR should color"
+pass "NO_COLOR behavior parity"
+
+cat >"$tmpdir/diag_nobrace.qrx" << 'Q'
+fn main() -> i32
+    return 0
+}
+Q
+set +e
+env NO_COLOR=1 "$QORXC" "$tmpdir/diag_nobrace.qrx" >"$tmpdir/diag_nobrace_rust.out" 2>&1
+env NO_COLOR=1 "$tmpdir/qorxselfc" "$tmpdir/diag_nobrace.qrx" >"$tmpdir/diag_nobrace_sh.out" 2>&1
+set -e
+grep -Fq "Error[E010]: expected \`{\`" "$tmpdir/diag_nobrace_rust.out" || fail "Rust missing brace code"
+grep -Fq "= help:" "$tmpdir/diag_nobrace_rust.out" || fail "Rust missing brace help"
+grep -Fq "Error[E010]: expected \`{\`" "$tmpdir/diag_nobrace_sh.out" || fail "selfhost missing brace code"
+grep -Fq "= help:" "$tmpdir/diag_nobrace_sh.out" || fail "selfhost missing brace help"
+pass "parser help hints parity"
+
+cat >"$tmpdir/diag_dupfn.qrx" << 'Q'
+fn f() { }
+fn f() { }
+fn main() -> i32 { return 0 }
+Q
+set +e
+env NO_COLOR=1 "$QORXC" "$tmpdir/diag_dupfn.qrx" >"$tmpdir/diag_dupfn_rust.out" 2>&1
+env NO_COLOR=1 "$tmpdir/qorxselfc" "$tmpdir/diag_dupfn.qrx" >"$tmpdir/diag_dupfn_sh.out" 2>&1
+set -e
+grep -Fq "Error[E106]:" "$tmpdir/diag_dupfn_rust.out" || fail "Rust duplicate fn code"
+grep -Fq "= help: rename one of the functions" "$tmpdir/diag_dupfn_rust.out" || fail "Rust duplicate fn help"
+grep -Fq "Error[E106]:" "$tmpdir/diag_dupfn_sh.out" || fail "selfhost duplicate fn code"
+grep -Fq "= help: rename one of the functions" "$tmpdir/diag_dupfn_sh.out" || fail "selfhost duplicate fn help"
+grep -Fq -- "--> $tmpdir/diag_dupfn.qrx:2:4" "$tmpdir/diag_dupfn_sh.out" || fail "selfhost duplicate fn span"
+
+cat >"$tmpdir/diag_sem_type.qrx" << 'Q'
+fn main() -> i32 {
+    bool x = true
+    x = 1
+    return 0
+}
+Q
+env NO_COLOR=1 "$QORXC" "$tmpdir/diag_sem_type.qrx" >"$tmpdir/diag_sem_type_rust.out" 2>&1 || true
+env NO_COLOR=1 "$tmpdir/qorxselfc" "$tmpdir/diag_sem_type.qrx" >"$tmpdir/diag_sem_type_sh.out" 2>&1 || true
+grep -Fq "Error[E102]:" "$tmpdir/diag_sem_type_sh.out" || fail "selfhost semantic type code"
+grep -Fq -- "--> $tmpdir/diag_sem_type.qrx:3:9" "$tmpdir/diag_sem_type_sh.out" || fail "selfhost semantic type span"
+grep -Fq "= help: assign \`true\` or \`false\`" "$tmpdir/diag_sem_type_sh.out" || fail "selfhost semantic type help"
+grep -Fq "= help: use a value of type \`bool\`" "$tmpdir/diag_sem_type_rust.out" || fail "Rust semantic type help"
+
+cat >"$tmpdir/diag_sem_unknown.qrx" << 'Q'
+fn main() -> i32 {
+    no_such_fn(1)
+    return 0
+}
+Q
+env NO_COLOR=1 "$QORXC" "$tmpdir/diag_sem_unknown.qrx" >"$tmpdir/diag_sem_unknown_rust.out" 2>&1 || true
+env NO_COLOR=1 "$tmpdir/qorxselfc" "$tmpdir/diag_sem_unknown.qrx" >"$tmpdir/diag_sem_unknown_sh.out" 2>&1 || true
+grep -Fq "Error[E101]:" "$tmpdir/diag_sem_unknown_sh.out" || fail "selfhost unknown function code"
+grep -Fq -- "--> $tmpdir/diag_sem_unknown.qrx:2:5" "$tmpdir/diag_sem_unknown_sh.out" || fail "selfhost unknown function span"
+grep -Fq "= help: declare the function" "$tmpdir/diag_sem_unknown_sh.out" || fail "selfhost unknown function help"
+grep -Fq "= help: declare the function" "$tmpdir/diag_sem_unknown_rust.out" || fail "Rust unknown function help"
+
+cat >"$tmpdir/diag_sem_ret.qrx" << 'Q'
+fn f() -> i64 {
+    return
+}
+fn main() -> i32 { return 0 }
+Q
+env NO_COLOR=1 "$QORXC" "$tmpdir/diag_sem_ret.qrx" >"$tmpdir/diag_sem_ret_rust.out" 2>&1 || true
+env NO_COLOR=1 "$tmpdir/qorxselfc" "$tmpdir/diag_sem_ret.qrx" >"$tmpdir/diag_sem_ret_sh.out" 2>&1 || true
+grep -Fq "Error[E107]:" "$tmpdir/diag_sem_ret_sh.out" || fail "selfhost missing return code"
+grep -Fq -- "--> $tmpdir/diag_sem_ret.qrx:2:5" "$tmpdir/diag_sem_ret_sh.out" || fail "selfhost missing return span"
+grep -Fq "= help: return a value of the declared type" "$tmpdir/diag_sem_ret_sh.out" || fail "selfhost missing return help"
+grep -Fq "= help: return a value of the declared type" "$tmpdir/diag_sem_ret_rust.out" || fail "Rust missing return help"
+pass "semantic diagnostic codes, spans, and help"
+
 echo "== selfhost codegen parity (M8d5-C) =="
 # M8d5-C: LLVM codegen parity for struct/enum/match/ptr/arrays/slices/casts/calls/extern
 cat > "$tmpdir/hs_m8d5c.qrx" << 'Q'
@@ -1883,14 +2028,14 @@ pass "selfhost module import/build flow"
 echo "== selfhost bootstrap self-build (M8d5-E) =="
 # M8d5-E: the Qorx selfhost compiler compiles its own source into a working
 # second-generation compiler binary.
-env QORX_SELFHOST_INPUT="selfhost/src/compiler.qrx" QORX_SELFHOST_OUT="$tmpdir/qorxselfc_gen2" "$tmpdir/qorxselfc" >/tmp/qorxselfc_m8d5e.log 2>&1
+env QORX_SELFHOST_INPUT="selfhost/src/compiler.qrx" QORX_SELFHOST_OUT="$tmpdir/qorxselfc_gen2" "$tmpdir/qorxselfc" --release >/tmp/qorxselfc_m8d5e.log 2>&1
 [ -x "$tmpdir/qorxselfc_gen2" ] || fail "selfhost self-build output"
 env QORX_SELFHOST_INPUT="$tmpdir/hs_cli.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_gen2_cli" "$tmpdir/qorxselfc_gen2" >/tmp/qorxselfc_m8d5e_run.log 2>&1
 hs_gen2_cli_out="$("$tmpdir/hs_gen2_cli" 2>&1)"
 assert_eq "selfhost generated compiler" "cli-ok" "$hs_gen2_cli_out"
 
 # M8d5-F5: fixed-point self-build (gen2 -> gen3) remains stable.
-env QORX_SELFHOST_INPUT="selfhost/src/compiler.qrx" QORX_SELFHOST_OUT="$tmpdir/qorxselfc_gen3" "$tmpdir/qorxselfc_gen2" >/tmp/qorxselfc_m8d5f5_gen3.log 2>&1
+env QORX_SELFHOST_INPUT="selfhost/src/compiler.qrx" QORX_SELFHOST_OUT="$tmpdir/qorxselfc_gen3" "$tmpdir/qorxselfc_gen2" --release >/tmp/qorxselfc_m8d5f5_gen3.log 2>&1
 [ -x "$tmpdir/qorxselfc_gen3" ] || fail "selfhost fixed-point gen3 output"
 env QORX_SELFHOST_INPUT="$tmpdir/hs_cli.qrx" QORX_SELFHOST_OUT="$tmpdir/hs_gen3_cli" "$tmpdir/qorxselfc_gen3" >/tmp/qorxselfc_m8d5f5_run.log 2>&1
 hs_gen3_cli_out="$("$tmpdir/hs_gen3_cli" 2>&1)"

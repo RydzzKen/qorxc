@@ -23,7 +23,7 @@ fn help_text(color: bool) -> String {
         ("", "", "", "", "")
     };
     format!(
-        "{bold}Qorx compiler{reset} ({cyan}qorxc{reset})\n\n{bold}Usage:{reset}\n  {cyan}qorxc{reset} {cyan}run{reset} {yellow}<file.qrx>{reset} [options]   Compile and run a file\n  {cyan}qorxc{reset} {yellow}<file.qrx>{reset} [options]       Compile a file\n  {cyan}qorxc{reset} {cyan}run{reset} [options]              Build and run the current package\n  {cyan}qorxc{reset} {cyan}build{reset} [options]            Build the current package\n  {cyan}qorxc{reset} {cyan}new{reset} {yellow}<dir>{reset}                Create a new package\n  {cyan}qorxc{reset} {cyan}init{reset} [dir]                 Initialize a package\n  {cyan}qorxc{reset} {cyan}std{reset} <command>               Manage the standard library\n\n{bold}Options:{reset}\n  {green}-o{reset} {yellow}<name>{reset}          Output file name\n  {green}-s{reset}, {green}--strip{reset}        Strip symbols and remove build-id\n  {green}--release{reset}        Optimize output (-O2)\n  {green}--emit-llvm{reset}        Emit LLVM IR only (.ll)\n  {green}--obf-paths{reset}        Hash source/std paths to random 8-char IDs\n  {green}--obf-strings{reset}      Encrypt string literals (XOR, stack decrypt/wipe)\n  {green}--obfuscate{reset}        Enable available obfuscation and imply --strip\n  {green}--freestanding{reset}     Compile freestanding object (no OS runtime)\n  {green}--target{reset} {yellow}<triple>{reset}  Set target triple\n  {green}-h{reset}, {green}--help{reset}         Show this help\n  {green}-V{reset}, {green}--version{reset}      Show version"
+        "{bold}Qorx compiler{reset} ({cyan}qorxc{reset})\n\n{bold}Usage:{reset}\n  {cyan}qorxc{reset} {cyan}run{reset} {yellow}<file.qrx>{reset} [options]   Compile and run a file\n  {cyan}qorxc{reset} {yellow}<file.qrx>{reset} [options]       Compile a file\n  {cyan}qorxc{reset} {cyan}run{reset} [options]              Build and run the current package\n  {cyan}qorxc{reset} {cyan}build{reset} [options]            Build the current package\n  {cyan}qorxc{reset} {cyan}new{reset} {yellow}<dir>{reset}                  Create a new package\n  {cyan}qorxc{reset} {cyan}init{reset} [dir]                 Initialize a package\n  {cyan}qorxc{reset} {cyan}std{reset} <command>              Manage the standard library\n\n{bold}Options:{reset}\n  {green}-o{reset} {yellow}<name>{reset}          Output file name\n  {green}-s{reset}, {green}--strip{reset}        Strip symbols and remove build-id\n  {green}--release{reset}          Optimize output (-O2)\n  {green}--emit-llvm{reset}        Emit LLVM IR only (.ll)\n  {green}--obf-paths{reset}        Hash source/std paths to random 8-char IDs\n  {green}--obf-strings{reset}      Encrypt string literals (XOR, stack decrypt/wipe)\n  {green}--obfuscate{reset}        Enable available obfuscation and imply --strip\n  {green}--freestanding{reset}     Compile freestanding object (no OS runtime)\n  {green}--target{reset} {yellow}<triple>{reset}  Set target triple\n  {green}-h{reset}, {green}--help{reset}         Show this help\n  {green}-V{reset}, {green}--version{reset}      Show version"
     )
 }
 
@@ -34,36 +34,36 @@ fn std_help_text(color: bool) -> String {
         ("", "", "", "", "")
     };
     format!(
-        "{bold}qorxc std{reset} — standard library tooling\n\n{bold}Commands:{reset}\n  {cyan}qorxc std list{reset}                       List bundled std modules\n  {cyan}qorxc std install{reset} [options]          Install bundled std modules to disk\n  {cyan}qorxc std which{reset} {yellow}<module>{reset}           Show where a module resolves from\n  {cyan}qorxc std paths{reset}                      Show searched std directories\n\n{bold}Install options:{reset}\n  {green}--user{reset}             Install to user data dir (~/.local/share/qorx/std)\n  {green}--system{reset}           Install to /usr/share/qorx/std\n  {green}--prefix{reset} {yellow}<dir>{reset}     Install to <dir>/share/qorx/std\n\nIf no option is given, install tries the system dir and falls back to the user dir.\nModules are also bundled into the compiler, so #using <name> works without installing.\nSet QORX_STD_PATH (path list) to override filesystem std search."
+        "{bold}qorxc std{reset} — standard library tooling\n\n{bold}Commands:{reset}\n  {cyan}qorxc std list{reset}                       List bundled std modules\n  {cyan}qorxc std install{reset} [options]          Install bundled std modules to disk\n  {cyan}qorxc std which{reset} {yellow}<module>{reset}             Show where a module resolves from\n  {cyan}qorxc std paths{reset}                      Show searched std directories\n\n{bold}Install options:{reset}\n  {green}--user{reset}             Install to user data dir (~/.local/share/qorx/std)\n  {green}--system{reset}           Install to /usr/share/qorx/std\n  {green}--prefix{reset} {yellow}<dir>{reset}     Install to <dir>/share/qorx/std\n\nIf no option is given, install tries the system dir and falls back to the user dir.\nModules are also bundled into the compiler, so #using <name> works without installing.\nSet QORX_STD_PATH (path list) to override filesystem std search."
     )
 }
 
 fn color_stderr() -> bool {
-    std::env::var_os("NO_COLOR").is_none() && std::io::IsTerminal::is_terminal(&std::io::stderr())
+    diag::colors_enabled_stderr()
 }
 
 fn color_stdout() -> bool {
-    std::env::var_os("NO_COLOR").is_none() && std::io::IsTerminal::is_terminal(&std::io::stdout())
+    diag::colors_enabled_stdout()
 }
 
 fn err_prefix() -> String {
     if color_stderr() {
-        "\x1b[1;31merror\x1b[0m".to_string()
+        "\x1b[1;91mError:\x1b[0m".to_string()
     } else {
-        "error".to_string()
+        "Error:".to_string()
     }
 }
 
 fn fail(msg: &str) -> ! {
-    eprintln!("{}: {}", err_prefix(), msg);
+    eprintln!("{} {}", err_prefix(), msg);
     exit(1)
 }
 
 fn fail_with_hint(msg: &str, hint: Option<&str>) -> ! {
-    eprintln!("{}: {}", err_prefix(), msg);
+    eprintln!("{} {}", err_prefix(), msg);
     if let Some(h) = hint {
         if color_stderr() {
-            eprintln!("\x1b[1;36m  = help:\x1b[0m {}", h);
+            eprintln!("  \x1b[1;36m= help:\x1b[0m {}", h);
         } else {
             eprintln!("  = help: {}", h);
         }
@@ -72,7 +72,7 @@ fn fail_with_hint(msg: &str, hint: Option<&str>) -> ! {
 }
 
 fn fail_with_help(msg: &str) -> ! {
-    eprintln!("{}: {}", err_prefix(), msg);
+    eprintln!("{} {}", err_prefix(), msg);
     eprintln!("Run 'qorxc --help' for usage.");
     exit(1)
 }
@@ -685,10 +685,16 @@ fn main() {
     let shown_input = obf.disp(&input);
     let path = PathBuf::from(&input);
     if path.extension().and_then(|e| e.to_str()) != Some(EXT) {
-        fail(&format!("expected a .{} source file, got: {}", EXT, shown_input));
+        fail_with_hint(
+            &format!("expected a .{} source file, got: {}", EXT, shown_input),
+            Some("pass a Qorx source file such as `main.qrx`"),
+        );
     }
     let src = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| fail(&format!("cannot read '{}': {}", shown_input, e)));
+        .unwrap_or_else(|e| fail_with_hint(
+            &format!("cannot read '{}': {}", shown_input, e),
+            Some("check that the file exists and that you have permission to read it"),
+        ));
     let triple = normalize_target(&target.unwrap_or_else(|| if freestanding { "i386-unknown-none".to_string() } else { target_triple() }));
     let (toks, warnings) = match lexer::lex(&src) {
         Ok(v) => v,
@@ -896,7 +902,10 @@ fn main() {
         }
     });
     let ll = out.with_extension("ll");
-    std::fs::write(&ll, ir).unwrap_or_else(|e| fail(&e.to_string()));
+    std::fs::write(&ll, ir).unwrap_or_else(|e| fail_with_hint(
+        &format!("cannot write '{}': {}", ll.display(), e),
+        Some("check that the output directory exists and is writable, or choose another path with `-o`"),
+    ));
     if emit {
         return;
     }
@@ -938,7 +947,10 @@ fn main() {
             }
         }
     }
-    let status = cmd.status().unwrap_or_else(|_| fail("clang not found (required to build)"));
+    let status = cmd.status().unwrap_or_else(|_| fail_with_hint(
+        "clang not found (required to build)",
+        Some("install clang and make sure it is available on PATH"),
+    ));
     if !status.success() {
         if triple.contains("windows") && !freestanding {
             fail_with_hint(
@@ -946,12 +958,18 @@ fn main() {
                 Some("install mingw-w64 for GNU Windows targets and put its sysroot on PATH, use --emit-llvm to inspect IR, or use --freestanding for an object file"),
             );
         }
-        fail("clang failed");
+        fail_with_hint(
+            "clang failed",
+            Some("inspect the clang diagnostics above, check that the target toolchain is installed, or use --emit-llvm to inspect the generated IR"),
+        );
     }
 
     if run {
         if freestanding {
-            fail("cannot run freestanding output");
+            fail_with_hint(
+                "cannot run freestanding output",
+                Some("remove --freestanding when using `qorxc run`, or compile with -o to produce an object file"),
+            );
         }
         // Prefix "./" so a bare name is not looked up in PATH
         let exe = if out.is_relative() { PathBuf::from(".").join(&out) } else { out };

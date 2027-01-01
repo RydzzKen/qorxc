@@ -163,12 +163,12 @@ impl Gen {
     }
     fn define_vol(&mut self,name:String,ty:Type,ptr:String,vol:bool,span:Span)->Result<(),Diag>{
         let sc=self.scopes.last_mut().unwrap();
-        if sc.contains_key(&name) { return Err(Diag::new("E106", format!("variable `{}` already exists", name), span)); }
+        if sc.contains_key(&name) { return Err(Diag::new("E106", format!("variable `{}` already exists", name), span).with_help("use a different variable name or assign to the existing variable")); }
         sc.insert(name,(ty,ptr,vol)); Ok(())
     }
     fn lookup(&self,name:&str,span:Span)->Result<(Type,String),Diag>{
         for sc in self.scopes.iter().rev(){ if let Some((t,p,_))=sc.get(name){ return Ok((t.clone(),p.clone())); } }
-        Err(Diag::new("E101", format!("undeclared variable `{}`", name), span))
+        Err(Diag::new("E101", format!("undeclared variable `{}`", name), span).with_help("declare it with `let name = ...` or check the spelling"))
     }
     fn is_volatile(&self,name:&str)->bool{
         for sc in self.scopes.iter().rev(){ if let Some((_,_,v))=sc.get(name){ return *v; } }
@@ -572,9 +572,12 @@ impl Gen {
         self.pending_funcs.push(inst);
         Ok(name)
     }
-    fn mismatch(want:&Type, got:&str, span:Span)->Diag{ Diag::new("E102", format!("type mismatch: expected `{}`, found {}", want.name(), got), span) }
+    fn mismatch(want:&Type, got:&str, span:Span)->Diag{
+        Diag::new("E102", format!("type mismatch: expected `{}`, found {}", want.name(), got), span)
+            .with_help(format!("use a value of type `{}`, or adjust the declared type", want.name()))
+    }
     fn int_fits(ty:&Type,n:i128)->bool{ match ty { Type::I32=>i32::try_from(n).is_ok(), Type::I64|Type::Isize|Type::Usize=>i64::try_from(n).is_ok(), Type::I8=>i8::try_from(n).is_ok(), Type::I16=>i16::try_from(n).is_ok(), Type::U8=>u8::try_from(n).is_ok(), Type::U16=>u16::try_from(n).is_ok(), Type::U32=>u32::try_from(n).is_ok(), Type::U64=>u64::try_from(n).is_ok(), _=>false } }
-    fn int_literal(&self,n:i128,ty:&Type,span:Span)->Result<String,Diag>{ if !is_int(ty) { return Err(Self::mismatch(ty, "a number", span)); } if !Self::int_fits(ty,n){ return Err(Diag::new("E103", format!("number out of range for `{}`", ty.name()), span)); } Ok(n.to_string()) }
+    fn int_literal(&self,n:i128,ty:&Type,span:Span)->Result<String,Diag>{ if !is_int(ty) { return Err(Self::mismatch(ty, "a number", span)); } if !Self::int_fits(ty,n){ return Err(Diag::new("E103", format!("number out of range for `{}`", ty.name()), span).with_help("use a value that fits in the target type, or use a wider integer type")); } Ok(n.to_string()) }
 
     fn expr_type(&mut self,e:&Expr)->Result<Option<Type>,Diag>{
         Ok(match e {
@@ -655,7 +658,7 @@ impl Gen {
         match e {
             Expr::Null(span)=>{ let ty=match hint { Some(t) if t.is_optional()=>t, Some(t)=>return Err(Diag::new("E104", format!("cannot assign `null` to non-optional type `{}`", t.name()), *span)), None=>return Err(Diag::new("E104","cannot infer type for `null` here", *span)) }; let v=match &ty { Type::Opt(inner)=> if matches!(inner.as_ref(), Type::Str|Type::Ptr(_)) {"null".into()} else if matches!(inner.as_ref(), Type::Bool) {"false".into()} else {"0".into()}, _=>"0".into() }; Ok((ty,v)) }
             Expr::Zero(span)=>{ let ty=hint.ok_or_else(|| Diag::new("E010","cannot infer type for zero initializer", *span))?; let v = match &ty { Type::Bool=>"false".into(), Type::Str|Type::Ptr(_)|Type::Opt(_)=>"null".into(), Type::Struct(_)|Type::Array(_,_)|Type::Slice(_)=>"zeroinitializer".into(), _=>"0".into() }; Ok((ty,v)) }
-            Expr::Int(n,span)=>{ let ty=match &hint { Some(Type::Opt(inner)) if inner.is_int()=>inner.as_ref().clone(), Some(t) if t.is_int()=>t.clone(), Some(t)=>return Err(Self::mismatch(t,"a number",*span)), None=> if i32::try_from(*n).is_ok(){Type::I32}else if i64::try_from(*n).is_ok(){Type::I64}else{return Err(Diag::new("E103","number out of range for `i64`",*span));} }; let v=self.int_literal(*n,&ty,*span)?; if let Some(Type::Opt(inner))=&hint { if inner.as_ref()==&ty { return Ok((Type::Opt(Box::new(ty)), v)); } } Ok((ty, v)) }
+            Expr::Int(n,span)=>{ let ty=match &hint { Some(Type::Opt(inner)) if inner.is_int()=>inner.as_ref().clone(), Some(t) if t.is_int()=>t.clone(), Some(t)=>return Err(Self::mismatch(t,"a number",*span)), None=> if i32::try_from(*n).is_ok(){Type::I32}else if i64::try_from(*n).is_ok(){Type::I64}else{return Err(Diag::new("E103","number out of range for `i64`",*span).with_help("use a value between -9223372036854775808 and 9223372036854775807"));} }; let v=self.int_literal(*n,&ty,*span)?; if let Some(Type::Opt(inner))=&hint { if inner.as_ref()==&ty { return Ok((Type::Opt(Box::new(ty)), v)); } } Ok((ty, v)) }
             Expr::Bool(b,span)=>{ if let Some(Type::Opt(inner))=&hint { if inner.as_ref()==&Type::Bool { return Ok((Type::Opt(Box::new(Type::Bool)), b.to_string())); } } if let Some(t)=&hint { if *t!=Type::Bool { return Err(Self::mismatch(t,"`bool`",*span)); } } Ok((Type::Bool,b.to_string())) }
             Expr::Char(c,span)=>{ let ty = match &hint { Some(t) if matches!(t, Type::U8|Type::I8|Type::I32|Type::U32|Type::I64|Type::U64)=>t.clone(), Some(t)=>return Err(Self::mismatch(t,"a char",*span)), None=>Type::U8 }; Ok((ty.clone(), (*c as i128).to_string())) }
             Expr::Str(parts,span)=>{ if let Some(t)=&hint { let ok = *t==Type::Str || matches!(t, Type::Ptr(inner) if matches!(inner.as_ref(), Type::U8|Type::I8)); if !ok { return Err(Self::mismatch(t,"`str`",*span)); } } let mut text=String::new(); for p in parts { match p { Part::Lit(s)=>text.push_str(s), Part::Var(..)=>return Err(Diag::new("E105","`{var}` interpolation in string values is only supported in print/println for now", *span)) } } let ty = match &hint { Some(t) if matches!(t, Type::Ptr(inner) if matches!(inner.as_ref(), Type::U8|Type::I8)) => t.clone(), _ => Type::Str }; Ok((ty,self.string(&text))) }
@@ -998,8 +1001,8 @@ impl Gen {
             }
             name.to_string()
         };
-        let sig=self.funcs.get(&call_name).cloned().ok_or_else(|| Diag::new("E101", format!("undeclared function `{}`", name), span))?;
-        if args.len()!=sig.params.len() { return Err(Diag::new("E102", format!("function `{}` expects {} argument(s), found {}", name, sig.params.len(), args.len()), span)); }
+        let sig=self.funcs.get(&call_name).cloned().ok_or_else(|| Diag::new("E101", format!("undeclared function `{}`", name), span).with_help("declare the function, import it with `#using`, or check the spelling"))?;
+        if args.len()!=sig.params.len() { return Err(Diag::new("E102", format!("function `{}` expects {} argument(s), found {}", name, sig.params.len(), args.len()), span).with_help(format!("pass exactly {} argument(s) to `{}`", sig.params.len(), name))); }
         let mut vals=Vec::new(); for (arg,want) in args.iter().zip(sig.params.iter()) { let v=self.value(arg,want)?; vals.push(format!("{} {}", self.abi_type(want), v)); }
         if sig.ret==Type::Void { if let Some(want)=hint { return Err(Self::mismatch(&want,"`void`",span)); } self.line(format!("call void @{}({})", call_name, vals.join(", "))); return Ok((Type::Void,"void".into())); }
         if let Type::Err(inner)=&sig.ret {
@@ -1040,7 +1043,7 @@ impl Gen {
     fn field_ptr(&mut self,expr:&Expr,field:&str,span:Span,arrow:bool)->Result<(Type,String),Diag>{
         let (base_ty, base_ptr) = if arrow { let (ty,v)=self.eval(expr,None)?; match ty { Type::Ptr(inner)=>match self.struct_key_for_type(&inner) { Some(n)=>(n,v), None=>return Err(Diag::new("E102","`->` requires pointer to struct", span)) }, _=>return Err(Diag::new("E102","`->` requires a pointer", span)) } } else { let (ty,ptr)=self.eval_lvalue(expr)?; match self.struct_key_for_type(&ty) { Some(n)=>(n,ptr), None=>return Err(Diag::new("E102","field access requires a struct", span)) } };
         let si=self.structs.get(&base_ty).cloned().ok_or_else(|| Diag::new("E101", format!("unknown struct `{}`", base_ty), span))?;
-        let (idx,fty)=si.field_index(field).ok_or_else(|| Diag::new("E102", format!("no field `{}` on struct `{}`", field, base_ty), span))?;
+        let (idx,fty)=si.field_index(field).ok_or_else(|| Diag::new("E102", format!("no field `{}` on struct `{}`", field, base_ty), span).with_help("check the field name or the struct definition"))?;
         let r=self.fresh("%t"); self.line(format!("{} = getelementptr {}, ptr {}, i32 0, i32 {}", r, self.struct_llvm(&si), base_ptr, idx)); Ok((fty,r))
     }
     fn eval_field(&mut self,expr:&Expr,field:&str,span:Span,hint:Option<Type>,arrow:bool)->Result<(Type,String),Diag>{
@@ -1090,7 +1093,7 @@ impl Gen {
         match e {
             Expr::Str(parts,_)=>{ let has_interp=parts.iter().any(|p|matches!(p,Part::Var(..))); if has_interp { for p in parts { match p { Part::Lit(s)=>self.print_lit(s), Part::Var(name,start,end)=>self.print_var(name,Span{start:*start,end:*end})? } } return Ok(()); } let (_,v)=self.eval(e,Some(Type::Str))?; self.print_value(&Type::Str,&v); }
             Expr::Var(name,span)=>self.print_var(name,*span)?,
-            Expr::Int(n,span)=>{ if i64::try_from(*n).is_err(){ return Err(Diag::new("E103","number out of range for `i64`",*span)); } self.print_lit(&n.to_string()); }
+            Expr::Int(n,span)=>{ if i64::try_from(*n).is_err(){ return Err(Diag::new("E103","number out of range for `i64`",*span).with_help("use a value between -9223372036854775808 and 9223372036854775807")); } self.print_lit(&n.to_string()); }
             Expr::Bool(b,_)=>self.print_lit(&b.to_string()),
             _=>{ let (ty,v)=self.eval(e,None)?; if let Type::Err(inner)=&ty { return Err(Diag::new("E120", format!("fallible value `!{}` must be handled with `else`", inner.name()), e.span()).with_help("bind it with `T value = call() else { ... }` or `T value = call() else err { ... }`")); } self.print_value(&ty,&v); }
         }
@@ -1319,7 +1322,7 @@ impl Gen {
                 let cur_ret=self.funcs.get("__current__").map(|s|s.ret.clone()).unwrap_or(Type::Void);
                 match (cur_ret, expr) {
                     (Type::Void,None)=>{ self.emit_all_defers()?; self.line("ret void".into()); self.terminated=true; }
-                    (Type::Void,Some(e))=>return Err(Diag::new("E102","void function should not return a value", e.span())),
+                    (Type::Void,Some(e))=>return Err(Diag::new("E102","void function should not return a value", e.span()).with_help("remove the returned value or declare a return type")),
                     (Type::Err(inner), maybe_expr) => {
                         if *inner == Type::Void {
                             if let Some(e) = maybe_expr {
@@ -1344,7 +1347,7 @@ impl Gen {
                         }
                     }
                     (want,Some(e))=>{ let v=self.value(e,&want)?; self.emit_all_defers()?; self.line(format!("ret {} {}", self.abi_type(&want), v)); self.terminated=true; }
-                    (want,None)=>return Err(Diag::new("E107", format!("expected a `{}` return value", want.name()), *span))
+                    (want,None)=>return Err(Diag::new("E107", format!("expected a `{}` return value", want.name()), *span).with_help("return a value of the declared type"))
                 }
             }
             Stmt::Fail(expr, span)=>{
@@ -1591,7 +1594,7 @@ impl Gen {
                         .with_help("all paths in a fallible function must return a value or `fail`"));
                 }
                 _ => {
-                    return Err(Diag::new("E107", format!("`{}` must end with `return`", f.name), f.span));
+                    return Err(Diag::new("E107", format!("`{}` must end with `return`", f.name), f.span).with_help("add an explicit `return` at the end of the function"));
                 }
             }
         }
@@ -1624,18 +1627,18 @@ pub fn generate(prog:&Program, triple:&str, freestanding: bool, source_filename:
     // register enum names first (so type resolution can recognize them)
     for en in &prog.enums {
         if g.enums.contains_key(&en.name) || g.structs.contains_key(&en.name) {
-            return Err(Diag::new("E106", format!("enum `{}` already exists", en.name), en.span));
+            return Err(Diag::new("E106", format!("enum `{}` already exists", en.name), en.span).with_help("rename one of the enums or remove the duplicate definition"));
         }
         g.enums.insert(en.name.clone(), en.clone());
     }
     let mut concrete_structs=Vec::new();
     for s in &prog.structs {
-        if s.name == "Error" { return Err(Diag::new("E106", "struct `Error` is built in and cannot be redefined", s.span)); }
+        if s.name == "Error" { return Err(Diag::new("E106", "struct `Error` is built in and cannot be redefined", s.span).with_help("rename the struct; `Error` is reserved for fallible handling")); }
         if s.type_params.is_empty() {
             concrete_structs.push(s.clone());
         } else {
             if g.struct_templates.contains_key(&s.name) || g.structs.contains_key(&s.name) {
-                return Err(Diag::new("E106", format!("struct `{}` already exists", s.name), s.span));
+                return Err(Diag::new("E106", format!("struct `{}` already exists", s.name), s.span).with_help("rename one of the structs or remove the duplicate definition"));
             }
             g.struct_templates.insert(s.name.clone(), s.clone());
         }
@@ -1646,7 +1649,7 @@ pub fn generate(prog:&Program, triple:&str, freestanding: bool, source_filename:
             fields.push((f.name.clone(), g.resolve_type(&f.ty)?));
         }
         if g.structs.contains_key(&s.name) {
-            return Err(Diag::new("E106", format!("struct `{}` already exists", s.name), s.span));
+            return Err(Diag::new("E106", format!("struct `{}` already exists", s.name), s.span).with_help("rename one of the structs or remove the duplicate definition"));
         }
         g.structs.insert(s.name.clone(), StructInfo{ name:s.name.clone(), fields });
     }
@@ -1658,7 +1661,7 @@ pub fn generate(prog:&Program, triple:&str, freestanding: bool, source_filename:
         let mut max_payload_align: usize = 1;
         for v in &en.variants {
             if variants.contains_key(&v.name) {
-                return Err(Diag::new("E106", format!("duplicate enum variant `{}.{}`", en.name, v.name), v.span));
+                return Err(Diag::new("E106", format!("duplicate enum variant `{}.{}`", en.name, v.name), v.span).with_help("rename one of the variants or remove the duplicate"));
             }
             let pty = if let Some(t)=&v.payload {
                 has_payload=true;
@@ -1683,14 +1686,14 @@ pub fn generate(prog:&Program, triple:&str, freestanding: bool, source_filename:
     for f in &prog.funcs {
         if f.type_params.is_empty() {
             if g.funcs.contains_key(&f.name) || g.generic_funcs.contains_key(&f.name) {
-                return Err(Diag::new("E106", format!("function `{}` already exists", f.name), f.span));
+                return Err(Diag::new("E106", format!("function `{}` already exists", f.name), f.span).with_help("rename one of the functions or remove the duplicate definition"));
             }
             let lf=g.lower_func(f,&HashMap::new())?;
             g.funcs.insert(lf.name.clone(), FnSig{params:lf.params.iter().map(|p|p.ty.clone()).collect(), ret:lf.ret.clone()});
             concrete_funcs.push(lf);
         } else {
             if g.funcs.contains_key(&f.name) || g.generic_funcs.contains_key(&f.name) {
-                return Err(Diag::new("E106", format!("function `{}` already exists", f.name), f.span));
+                return Err(Diag::new("E106", format!("function `{}` already exists", f.name), f.span).with_help("rename one of the functions or remove the duplicate definition"));
             }
             g.generic_funcs.insert(f.name.clone(), f.clone());
         }

@@ -21,6 +21,7 @@ extern "C" {
     fn popen(*u8 cmd, *u8 mode) -> *u8
     fn pclose(*u8 f) -> i32
     fn readlink(*u8 path, *u8 buf, i64 bufsiz) -> i64
+    fn isatty(i32 fd) -> i32
 }
 
 fn is_alpha(u8 c) -> bool { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 }
@@ -236,7 +237,7 @@ fn emit_copy_name(*P p) -> *u8 {
     return b
 }
 struct DefEntry { *P snap; i64 scope; }
-struct CG { i32 tmp; i32 lbl; i32 stri; bool last_ptr; *u8 src; i64 src_n; *u8 locals; i64 locals_cap; i64 locals_len; *u8 ltypes; i64 ltypes_cap; i64 ltypes_len; *u8 strf; *u8 fnbuf; *i64 brk_stk; i64 brk_n; *i64 cont_stk; i64 cont_n; *u8 cur_ret; bool cur_is_main; i32 sret_addr; bool cur_sret; bool cur_fallible; i32 err_addr; i32 diag_err; *u8 last_call_name; *DefEntry defs; i64 defs_n; i64 defs_cap; i64 scope_depth; *i64 loop_scope_stk; i64 loop_scope_n; bool freestanding; *u8 target; bool obf_strings; i64 obf_key; }
+struct CG { i32 tmp; i32 lbl; i32 stri; bool last_ptr; *u8 src; i64 src_n; *u8 locals; i64 locals_cap; i64 locals_len; *u8 ltypes; i64 ltypes_cap; i64 ltypes_len; *u8 strf; *u8 fnbuf; *i64 brk_stk; i64 brk_n; *i64 cont_stk; i64 cont_n; *u8 cur_ret; bool cur_is_main; i32 sret_addr; bool cur_sret; bool cur_fallible; i32 err_addr; i32 diag_err; *u8 last_call_name; *DefEntry defs; i64 defs_n; i64 defs_cap; i64 scope_depth; *i64 loop_scope_stk; i64 loop_scope_n; bool freestanding; *u8 target; bool obf_strings; i64 obf_key; i32 cur_line; i32 cur_col; i32 cur_len; *u8 cur_file; }
 struct Val { i32 t; *u8 ty; }
 struct XS { i32 t; i32 addr; *u8 ty; i32 mode; }
 
@@ -1647,14 +1648,192 @@ fn diag_write_nl(*u8 s) {
     diag_write(s)
     diag_write("\n")
 }
+fn ansi_wrap(*u8 body) -> *u8 {
+    i64 n = st.str_length(body)
+    *u8 b = alloc(n + 4)
+    *u8 p0 = b
+    *p0 = 27
+    *u8 p1 = (b as i64 + 1) as *u8
+    *p1 = 91
+    i64 i = 0
+    while (i < n) {
+        *u8 sp = (body as i64 + i) as *u8
+        *u8 dp = (b as i64 + i + 2) as *u8
+        *dp = *sp
+        i = i + 1
+    }
+    *u8 e = (b as i64 + n + 2) as *u8
+    *e = 0
+    return b
+}
+fn ansi_for(bool on, *u8 body) -> *u8 {
+    if (on) { return ansi_wrap(body) }
+    return ""
+}
+fn no_color_env() -> bool {
+    *u8 v = env.get("NO_COLOR")
+    if (v == 0 as *u8) { return false }
+    if (st.str_length(v) == 0) { return false }
+    return true
+}
+fn colors_on_err() -> bool {
+    if (no_color_env()) { return false }
+    return isatty(2) == 1
+}
+fn colors_on_out() -> bool {
+    if (no_color_env()) { return false }
+    return isatty(1) == 1
+}
+fn diag_error_label_code(*u8 code) {
+    bool c = colors_on_err()
+    diag_write(ansi_for(c, "1;91m"))
+    diag_write("Error[")
+    diag_write(code)
+    diag_write("]:")
+    diag_write(ansi_for(c, "0m"))
+    diag_write(" ")
+}
+fn diag_error_label_plain() {
+    bool c = colors_on_err()
+    diag_write(ansi_for(c, "1;91m"))
+    diag_write("Error:")
+    diag_write(ansi_for(c, "0m"))
+    diag_write(" ")
+}
+fn diag_help_label() {
+    bool c = colors_on_err()
+    diag_write("  ")
+    diag_write(ansi_for(c, "1;36m"))
+    diag_write("= help:")
+    diag_write(ansi_for(c, "0m"))
+    diag_write(" ")
+}
+fn cg_mark(*CG cg, *P p) {
+    cg->cur_line = p->tline
+    cg->cur_col = p->tcol
+    if (p->len > 0) {
+        if (p->len > 255) { cg->cur_len = 255 } else { cg->cur_len = p->len as i32 }
+    } else {
+        cg->cur_len = 1
+    }
+}
+fn diag_int_digits(i64 v) -> i64 {
+    if (v < 0) { v = 0 - v }
+    if (v < 10) { return 1 }
+    i64 d = 0
+    while (v > 0) { v = v / 10; d = d + 1 }
+    return d
+}
+fn diag_buf_ansi(*u8 out, *i64 len, bool col, *u8 code) {
+    if (col) { buf_add(out, len, ansi_wrap(code)) }
+}
+fn diag_buf_spaces(*u8 out, *i64 len, i64 n) {
+    i64 i = 0
+    while (i < n) { buf_add(out, len, " "); i = i + 1 }
+}
+fn diag_span_at(*u8 src, i64 n, i32 line_i, i32 col_i, i32 len_i, *u8 file) {
+    if (line_i <= 0) { return }
+    if (src == 0 as *u8) { return }
+    if (n <= 0) { return }
+    i64 line = 1
+    i64 want_line = line_i as i64
+    i64 ls = 0
+    i64 i = 0
+    while (i < n && line < want_line) {
+        *u8 cp = (src as i64 + i) as *u8
+        if (*cp == 10) { line = line + 1; ls = i + 1 }
+        i = i + 1
+    }
+    if (line != want_line) { return }
+    i64 le = ls
+    while (le < n) {
+        *u8 cp = (src as i64 + le) as *u8
+        if (*cp == 10) { break }
+        le = le + 1
+    }
+    if (le > ls) {
+        *u8 lc = (src as i64 + le - 1) as *u8
+        if (*lc == 13) { le = le - 1 }
+    }
+    *u8 out = alloc(8192)
+    *i64 out_len = alloc(8) as *i64
+    *out_len = 0
+    bool c = colors_on_err()
+    i64 digits = diag_int_digits(line_i as i64)
+    diag_buf_spaces(out, out_len, digits)
+    buf_add(out, out_len, " ")
+    diag_buf_ansi(out, out_len, c, "1;34m")
+    buf_add(out, out_len, "-->")
+    diag_buf_ansi(out, out_len, c, "0m")
+    buf_add(out, out_len, " ")
+    if (file != 0 as *u8) { buf_add(out, out_len, file) } else { buf_add(out, out_len, "<input>") }
+    buf_add(out, out_len, ":")
+    buf_add_int(out, out_len, line_i as i64)
+    buf_add(out, out_len, ":")
+    buf_add_int(out, out_len, col_i as i64)
+    buf_add(out, out_len, "\n")
+    diag_buf_spaces(out, out_len, digits)
+    buf_add(out, out_len, " ")
+    diag_buf_ansi(out, out_len, c, "1;34m")
+    buf_add(out, out_len, "|")
+    diag_buf_ansi(out, out_len, c, "0m")
+    buf_add(out, out_len, "\n")
+    diag_buf_ansi(out, out_len, c, "1;34m")
+    buf_add_int(out, out_len, line_i as i64)
+    diag_buf_ansi(out, out_len, c, "0m")
+    buf_add(out, out_len, " ")
+    diag_buf_ansi(out, out_len, c, "1;34m")
+    buf_add(out, out_len, "|")
+    diag_buf_ansi(out, out_len, c, "0m")
+    buf_add(out, out_len, " ")
+    if (le > ls) { buf_add(out, out_len, str_copy_n((src as i64 + ls) as *u8, le - ls)) }
+    buf_add(out, out_len, "\n")
+    diag_buf_spaces(out, out_len, digits)
+    buf_add(out, out_len, " ")
+    diag_buf_ansi(out, out_len, c, "1;34m")
+    buf_add(out, out_len, "|")
+    diag_buf_ansi(out, out_len, c, "0m")
+    buf_add(out, out_len, " ")
+    i64 col = col_i as i64
+    if (col < 1) { col = 1 }
+    i64 caret = len_i as i64
+    if (caret < 1) { caret = 1 }
+    i64 room = le - (ls + col - 1)
+    if (room < 1) { room = 1 }
+    if (caret > room) { caret = room }
+    diag_buf_spaces(out, out_len, col - 1)
+    diag_buf_ansi(out, out_len, c, "1;91m")
+    i64 ci = 0
+    while (ci < caret) { buf_add(out, out_len, "^"); ci = ci + 1 }
+    diag_buf_ansi(out, out_len, c, "0m")
+    buf_add(out, out_len, "\n")
+    diag_write(out)
+}
+fn cg_diag_span(*CG cg) {
+    diag_span_at(cg->src, cg->src_n, cg->cur_line, cg->cur_col, cg->cur_len, cg->cur_file)
+}
+fn diag_display(*u8 src, i64 src_n, i32 line, i32 col, i32 len, *u8 file, *u8 code, *u8 msg, *u8 help) {
+    diag_error_label_code(code)
+    diag_write_nl(msg)
+    diag_span_at(src, src_n, line, col, len, file)
+    if (help != 0 as *u8 && st.str_length(help) > 0) {
+        diag_help_label()
+        diag_write_nl(help)
+    }
+    diag_write_nl("")
+}
 fn cg_diag(*CG cg, *u8 code, *u8 msg, *u8 help) {
     cg->diag_err = 1
-    diag_write("error[")
-    diag_write(code)
-    diag_write("]: ")
-    diag_write_nl(msg)
-    diag_write("  = help: ")
-    diag_write_nl(help)
+    diag_display(cg->src, cg->src_n, cg->cur_line, cg->cur_col, cg->cur_len, cg->cur_file, code, msg, help)
+}
+fn cg_diag_at(*CG cg, *P p, *u8 code, *u8 msg, *u8 help) {
+    cg_mark(cg, p)
+    cg_diag(cg, code, msg, help)
+}
+fn type_start_ok(*P p) -> bool {
+    if (is_k(p, K.KIdent)) { return true }
+    if (is_k(p, K.KStar) || is_k(p, K.KQuestion) || is_k(p, K.KBang) || is_k(p, K.KLBrack)) { return true }
+    return false
 }
 fn cg_diag_e120_call(*CG cg, *u8 name, *u8 inner) {
     *u8 msg = str_cat2("fallible call to `", name)
@@ -2126,6 +2305,7 @@ fn emit_var_base_xs(*u8 out, *CG cg, *u8 name) -> XS {
 }
 
 fn parse_primary_xs(*P p, *u8 out, *CG cg) -> XS {
+    cg_mark(cg, p)
     if (is_k(p, K.KInt)) {
         i64 v = tok_int_value(p)
         next_tok(p)
@@ -2248,7 +2428,20 @@ fn parse_primary_xs(*P p, *u8 out, *CG cg) -> XS {
         }
         return xs_val(emit_const_i64(out, cg, 0), "i64")
     }
-    // fallback
+    // fallback: only report for tokens that cannot start a value
+    bool bad = false
+    if (is_k(p, K.KQuestion) || is_k(p, K.KRParen) || is_k(p, K.KRBrace) || is_k(p, K.KRBrack)) { bad = true }
+    if (is_k(p, K.KSemi) || is_k(p, K.KComma) || is_k(p, K.KColon) || is_k(p, K.KArrow)) { bad = true }
+    if (is_k(p, K.KEof) || is_k(p, K.KNl) || is_k(p, K.KEq) || is_k(p, K.KFatArrow)) { bad = true }
+    if (is_k(p, K.KPlus) || is_k(p, K.KSlash) || is_k(p, K.KPercent)) { bad = true }
+    if (is_k(p, K.KEqEq) || is_k(p, K.KBangEq) || is_k(p, K.KLt) || is_k(p, K.KGt)) { bad = true }
+    if (is_k(p, K.KLtEq) || is_k(p, K.KGtEq) || is_k(p, K.KDot) || is_k(p, K.KPipe)) { bad = true }
+    if (is_k(p, K.KPlusEq) || is_k(p, K.KMinusEq) || is_k(p, K.KStarEq) || is_k(p, K.KSlashEq) || is_k(p, K.KPercentEq)) { bad = true }
+    if (bad) {
+        if (cg->diag_err == 0) { cg_diag_at(cg, p, "E013", "expected a value", "expected an expression such as a literal, variable, call, or parenthesized value") }
+        if (!is_k(p, K.KEof)) { next_tok(p) }
+        return xs_val(emit_const_i64(out, cg, 0), "i64")
+    }
     i32 t = emit_const_i64(out, cg, 0)
     next_tok(p)
     return xs_val(t, "i64")
@@ -2783,6 +2976,7 @@ fn emit_fallible_else(*P p, *u8 out, *CG cg, i32 result, *u8 result_ty, *u8 name
 }
 
 fn emit_stmt(*P p, *u8 out, *CG cg, bool is_main) -> bool {
+    cg_mark(cg, p)
     skip_nl(p)
     if (is_k(p, K.KRBrace)) { return false }
     if (is_k(p, K.KSemi)) { next_tok(p); return false }
@@ -3582,7 +3776,7 @@ fn fn_line_is_local_alloca(*u8 buf, i64 start, i64 end) -> bool {
 }
 fn emit_function_flush(*u8 out, *u8 path) {
     *u8 f = fopen(path, "rb")
-    if (f == 0 as *u8) { println "error: cannot read fn buffer"; return }
+    if (f == 0 as *u8) { m8e_err("cannot read fn buffer", 0 as *u8); return }
     fseek(f, 0, 2)
     i64 sz = ftell(f)
     fseek(f, 0, 0)
@@ -3633,7 +3827,10 @@ fn emit_function(*P p, *u8 out, *CG cg) {
 }
 fn emit_function_buf(*P p, *u8 out, *CG cg) {
     next_tok(p)
-    if (!is_k(p, K.KIdent)) { return }
+    if (!is_k(p, K.KIdent)) {
+        cg_diag_at(cg, p, "E011", "expected a name", "write `fn name(...)` using an identifier such as `main` or `helper`")
+        return
+    }
     *u8 fname = emit_copy_name(p)
     next_tok(p)
     if (is_k(p, K.KLt)) { skip_angle_tokens(p) }
@@ -3644,6 +3841,10 @@ fn emit_function_buf(*P p, *u8 out, *CG cg) {
             if (is_k(p, K.KDot)) {
                 while (is_k(p, K.KDot)) { next_tok(p) }
                 break
+            }
+            if (!type_start_ok(p)) {
+                cg_diag_at(cg, p, "E011", "expected a name", "expected a parameter type name; write parameters as `<type> <name>`, for example `i64 count`")
+                return
             }
             parse_type_str(p)
             if (is_k(p, K.KIdent)) { next_tok(p) }
@@ -3708,6 +3909,10 @@ fn emit_function_buf(*P p, *u8 out, *CG cg) {
                 while (is_k(p, K.KDot)) { next_tok(p) }
                 break
             }
+            if (!type_start_ok(p)) {
+                cg_diag_at(cg, p, "E011", "expected a name", "expected a parameter type name; write parameters as `<type> <name>`, for example `i64 count`")
+                return
+            }
             *u8 pty = parse_type_str(p)
             *u8 pn = 0 as *u8
             if (is_k(p, K.KIdent)) { pn = emit_copy_name(p); next_tok(p) }
@@ -3727,12 +3932,11 @@ fn emit_function_buf(*P p, *u8 out, *CG cg) {
         eat(p, K.KRParen)
     }
     if (is_k(p, K.KArrow)) { next_tok(p); parse_type_str(p) }
-    if (!eat(p, K.KLBrace)) {
-        if (is_main) { emit_s(out, "  ret i32 0\n}}\n") }
-        else if (sret) { emit_s(out, "  ret void\n}}\n") }
-        else { emit_s(out, "  ret i64 0\n}}\n") }
+    if (!is_k(p, K.KLBrace)) {
+        cg_diag_at(cg, p, "E010", "expected `{{`", "add a function body with `{{ ... }}` after the signature")
         return
     }
+    next_tok(p)
     skip_nl(p)
     cg_push_scope(cg)
     bool term = false
@@ -4001,7 +4205,7 @@ fn sem_skip_params(*P p, *bool out_variadic) -> i32 {
     eat(p, K.KRParen)
     return arity
 }
-fn sem_collect(*u8 src, i64 src_n, *Sym tab, i64 cap, *i64 count) -> bool {
+fn sem_collect(*u8 src, i64 src_n, *Sym tab, i64 cap, *i64 count, *u8 file) -> bool {
     P p = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
     next_tok(&p)
     skip_nl(&p)
@@ -4014,6 +4218,8 @@ fn sem_collect(*u8 src, i64 src_n, *Sym tab, i64 cap, *i64 count) -> bool {
             next_tok(&p)
             *u8 nm = emit_copy_name(&p)
             i32 line = p.tline
+            i32 ncol = p.tcol
+            i32 nlen = p.len as i32
             next_tok(&p)
             if (is_k(&p, K.KLt)) { skip_angle_tokens(&p) }
             bool varf = false
@@ -4025,7 +4231,8 @@ fn sem_collect(*u8 src, i64 src_n, *Sym tab, i64 cap, *i64 count) -> bool {
                 retk = sem_ty_kind(rt)
             }
             if (!sym_add(tab, cap, count, nm, sym_kind_fn(), arity, retk, line)) {
-                print "error: duplicate function: "; println nm
+                *u8 emsg = str_cat2("duplicate function: ", nm)
+                diag_display(src, src_n, line, ncol, nlen, file, "E106", emsg, "rename one of the functions or remove the duplicate definition")
                 return false
             }
             if (is_k(&p, K.KLBrace)) { skip_block_tokens(&p); if (is_k(&p, K.KRBrace)) { next_tok(&p) } }
@@ -4059,34 +4266,36 @@ fn sem_collect(*u8 src, i64 src_n, *Sym tab, i64 cap, *i64 count) -> bool {
             }
             skip_nl(&p)
         } else if (is_ident(&p, "struct")) {
-            next_tok(&p); *u8 nm = emit_copy_name(&p); i32 line = p.tline; next_tok(&p)
+            next_tok(&p); *u8 nm = emit_copy_name(&p); i32 line = p.tline; i32 ncol = p.tcol; i32 nlen = p.len as i32; next_tok(&p)
             if (is_k(&p, K.KLt)) { skip_angle_tokens(&p) }
             if (!sym_add(tab, cap, count, nm, sym_kind_struct(), 0, ty_unknown(), line)) {
-                print "error: duplicate struct: "; println nm
+                *u8 emsg = str_cat2("duplicate struct: ", nm)
+                diag_display(src, src_n, line, ncol, nlen, file, "E106", emsg, "rename one of the structs or remove the duplicate definition")
                 return false
             }
             if (is_k(&p, K.KLBrace)) { skip_block_tokens(&p); if (is_k(&p, K.KRBrace)) { next_tok(&p) } }
             skip_nl(&p)
         } else if (is_ident(&p, "enum")) {
-            next_tok(&p); *u8 nm = emit_copy_name(&p); i32 line = p.tline; next_tok(&p)
+            next_tok(&p); *u8 nm = emit_copy_name(&p); i32 line = p.tline; i32 ncol = p.tcol; i32 nlen = p.len as i32; next_tok(&p)
             if (is_k(&p, K.KLt)) { skip_angle_tokens(&p) }
             if (!sym_add(tab, cap, count, nm, sym_kind_enum(), 0, ty_unknown(), line)) {
-                print "error: duplicate enum: "; println nm
+                *u8 emsg = str_cat2("duplicate enum: ", nm)
+                diag_display(src, src_n, line, ncol, nlen, file, "E106", emsg, "rename one of the enums or remove the duplicate definition")
                 return false
             }
             if (is_k(&p, K.KLBrace)) { skip_block_tokens(&p); if (is_k(&p, K.KRBrace)) { next_tok(&p) } }
             skip_nl(&p)
         } else {
-            skip_line_tokens(&p)
+            if (is_k(&p, K.KRBrace)) { next_tok(&p) } else { skip_line_tokens(&p) }
             skip_nl(&p)
         }
     }
     return true
 }
-fn sem_check(*u8 src, i64 src_n) -> bool {
+fn sem_check(*u8 src, i64 src_n, *u8 file) -> bool {
     *Sym tab = alloc(32 * 512) as *Sym
     i64 count = 0
-    if (!sem_collect(src, src_n, tab, 512, &count)) { return false }
+    if (!sem_collect(src, src_n, tab, 512, &count, file)) { return false }
 
     // resolve direct calls in function bodies (best-effort)
     P p = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
@@ -4106,21 +4315,43 @@ fn sem_check(*u8 src, i64 src_n) -> bool {
                 while (!is_k(&p, K.KRParen) && !is_k(&p, K.KEof)) {
                     if (is_k(&p, K.KDot)) { next_tok(&p); if (is_k(&p, K.KDot)) { next_tok(&p) }; if (is_k(&p, K.KDot)) { next_tok(&p) }; if (is_k(&p, K.KComma)) { next_tok(&p) }; continue }
                     *u8 pname = 0 as *u8
+                    i32 pn_line = p.tline
+                    i32 pn_col = p.tcol
+                    i32 pn_len = p.len as i32
                     bool is_ptr = false
                     if (is_k(&p, K.KStar)) { is_ptr = true; next_tok(&p) }
                     i32 pty = ty_unknown()
                     if (is_k(&p, K.KIdent)) {
-                        *u8 t1 = emit_copy_name(&p); next_tok(&p)
+                        *u8 t1 = emit_copy_name(&p)
+                        i32 t1_line = p.tline
+                        i32 t1_col = p.tcol
+                        i32 t1_len = p.len as i32
+                        next_tok(&p)
                         if (is_ptr) { pty = ty_ptr() }
                         else if (st.str_equal(t1, "bool")) { pty = ty_bool() }
                         else if (sem_is_type_name(t1)) { pty = ty_i64() }
                         else { pty = ty_unknown() }
-                        if (is_k(&p, K.KIdent)) { pname = emit_copy_name(&p); next_tok(&p) }
-                        else { pname = t1; pty = ty_unknown() }
+                        if (is_k(&p, K.KIdent)) {
+                            pname = emit_copy_name(&p)
+                            pn_line = p.tline
+                            pn_col = p.tcol
+                            pn_len = p.len as i32
+                            next_tok(&p)
+                        } else {
+                            pname = t1
+                            pn_line = t1_line
+                            pn_col = t1_col
+                            pn_len = t1_len
+                            pty = ty_unknown()
+                        }
                     }
                     if (pname != 0 as *u8) {
                         // duplicate param check
-                        if (cg_is_local_name(localbuf, local_len, pname)) { print "error: duplicate param: "; println pname; return false }
+                        if (cg_is_local_name(localbuf, local_len, pname)) {
+                            *u8 emsg = str_cat2("duplicate param: ", pname)
+                            diag_display(src, src_n, pn_line, pn_col, pn_len, file, "E106", emsg, "rename one of the duplicate parameters")
+                            return false
+                        }
                         local_len = local_add_typed(localbuf, local_len, pname, pty)
                     }
                     if (is_k(&p, K.KComma)) { next_tok(&p) } else { if (!is_k(&p, K.KRParen) && !is_k(&p, K.KEof)) { next_tok(&p) } }
@@ -4144,6 +4375,8 @@ fn sem_check(*u8 src, i64 src_n) -> bool {
                     if (is_k(&p, K.KIdent)) {
                         *u8 nm = emit_copy_name(&p)
                         i32 line = p.tline
+                        i32 ncol = p.tcol
+                        i32 nlen = p.len as i32
                         next_tok(&p)
                         if (after_dot) {
                             after_dot = false
@@ -4152,11 +4385,13 @@ fn sem_check(*u8 src, i64 src_n) -> bool {
                         if (st.str_equal(nm, "return")) {
                             bool has_val = !is_k(&p, K.KNl) && !is_k(&p, K.KRBrace) && !is_k(&p, K.KSemi)
                             if (fn_ret == ty_void() && has_val) {
-                                print "error: void function returns value: "; println fnm
+                                *u8 emsg = str_cat2("void function returns value: ", fnm)
+                                diag_display(src, src_n, line, ncol, nlen, file, "E102", emsg, "remove the returned value or change the function return type")
                                 return false
                             }
                             if (fn_ret != ty_void() && !has_val) {
-                                print "error: non-void function returns no value: "; println fnm
+                                *u8 emsg = str_cat2("non-void function returns no value: ", fnm)
+                                diag_display(src, src_n, line, ncol, nlen, file, "E107", emsg, "return a value of the declared type, or declare the function as returning `void`")
                                 return false
                             }
                             continue
@@ -4180,17 +4415,32 @@ fn sem_check(*u8 src, i64 src_n) -> bool {
                             i32 lty = local_type_of(localbuf, local_len, nm)
                             next_tok(&p) // consume '='
                             if (lty == ty_bool()) {
-                                if (is_k(&p, K.KInt)) { print "error: type mismatch: bool assigned int: "; println nm; return false }
+                                if (is_k(&p, K.KInt)) {
+                                    *u8 emsg = str_cat2("type mismatch: bool assigned int: ", nm)
+                                    diag_display(src, src_n, p.tline, p.tcol, p.len as i32, file, "E102", emsg, "assign `true` or `false` to a `bool`, or declare the variable as an integer type")
+                                    return false
+                                }
                             }
                             if (lty == ty_i64()) {
-                                if (is_ident(&p, "true") || is_ident(&p, "false")) { print "error: type mismatch: int assigned bool: "; println nm; return false }
+                                if (is_ident(&p, "true") || is_ident(&p, "false")) {
+                                    *u8 emsg = str_cat2("type mismatch: int assigned bool: ", nm)
+                                    diag_display(src, src_n, p.tline, p.tcol, p.len as i32, file, "E102", emsg, "assign an integer expression, or declare the variable as `bool`")
+                                    return false
+                                }
                             }
                             continue
                         }
                         if (is_k(&p, K.KLParen)) {
                             bool known = sem_is_builtin(nm) || sem_is_control_word(nm) || sym_has(tab, count, nm, sym_kind_fn()) || sym_has(tab, count, nm, sym_kind_extern()) || sym_has(tab, count, nm, sym_kind_struct()) || sym_has(tab, count, nm, sym_kind_enum()) || sym_has(tab, count, nm, sym_kind_alias()) || cg_is_local_name(localbuf, local_len, nm)
                             if (!known) {
-                                print "error: unknown function call: "; print nm; print " line "; println line
+                                *u8 emsg = str_cat2("unknown function call: ", nm)
+                                *u8 lmsg = alloc(32)
+                                *i64 lmlen = alloc(8) as *i64
+                                *lmlen = 0
+                                buf_add(lmsg, lmlen, " line ")
+                                buf_add_int(lmsg, lmlen, line as i64)
+                                emsg = str_cat2(emsg, lmsg)
+                                diag_display(src, src_n, line, ncol, nlen, file, "E101", emsg, "declare the function, import it with `#using`, or check the spelling")
                                 return false
                             }
                             // arity check for known fns/externs
@@ -4217,7 +4467,24 @@ fn sem_check(*u8 src, i64 src_n) -> bool {
                                     }
                                 }
                                 if (want >= 0 && got != want) {
-                                    print "error: arity mismatch: "; print nm; print " expected "; print want; print " got "; println got
+                                    *u8 emsg = str_cat2("arity mismatch: ", nm)
+                                    *u8 lmsg = alloc(64)
+                                    *i64 lmlen = alloc(8) as *i64
+                                    *lmlen = 0
+                                    buf_add(lmsg, lmlen, " expected ")
+                                    buf_add_int(lmsg, lmlen, want as i64)
+                                    buf_add(lmsg, lmlen, " got ")
+                                    buf_add_int(lmsg, lmlen, got as i64)
+                                    emsg = str_cat2(emsg, lmsg)
+                                    *u8 hmsg = alloc(256)
+                                    *i64 hmlen = alloc(8) as *i64
+                                    *hmlen = 0
+                                    buf_add(hmsg, hmlen, "pass exactly ")
+                                    buf_add_int(hmsg, hmlen, want as i64)
+                                    buf_add(hmsg, hmlen, " argument(s) to `")
+                                    buf_add(hmsg, hmlen, nm)
+                                    buf_add(hmsg, hmlen, "`")
+                                    diag_display(src, src_n, line, ncol, nlen, file, "E102", emsg, hmsg)
                                     return false
                                 }
                                 if (is_k(&p, K.KRParen)) { next_tok(&p) }
@@ -4358,7 +4625,7 @@ struct M8Loader {
 
 fn m8_buf_add(*M8Loader ld, *u8 data, i64 n) {
     if (ld->err == 1) { return }
-    if (ld->len + n + 2 >= ld->cap) { ld->err = 1; print "error: module loader output too large\n"; return }
+    if (ld->len + n + 2 >= ld->cap) { ld->err = 1; m8e_err("module loader output too large", 0 as *u8); return }
     i64 i = 0
     while (i < n) {
         *u8 dp = (ld->out as i64 + ld->len) as *u8
@@ -4895,12 +5162,14 @@ fn m8_resolve_pkg(*u8 path, *u8 pkg_roots, *i32 matched, *M8Obf obf) -> *u8 {
                         *u8 c2 = m8_path_join(m8_path_join(psrc, rel), "mod.qrx")
                         if (m8_path_exists(c2)) { return c2 }
                     }
-                    diag_write("error: E201: cannot find module `")
+                    diag_error_label_code("E201")
+                    diag_write("cannot find module `")
                     diag_write(path)
                     diag_write("` in package `")
                     diag_write(pname)
                     diag_write_nl("`")
-                    diag_write("  = help: dependency package `")
+                    diag_help_label()
+                    diag_write("dependency package `")
                     diag_write(pname)
                     diag_write("` is at `")
                     diag_write(m8e_obf_disp(obf, psrc))
@@ -4924,10 +5193,12 @@ fn m8_resolve_module(*u8 path, i32 is_angle, *u8 base, *u8 pkg_roots, *M8Obf obf
             if (*pf != 47) { cand = m8_path_join(base, path) }
         }
         if (m8_path_exists(cand)) { return cand }
-        diag_write("error: E201: cannot find module `")
+        diag_error_label_code("E201")
+        diag_write("cannot find module `")
         diag_write(path)
         diag_write_nl("`")
-        diag_write("  = help: looked for `")
+        diag_help_label()
+        diag_write("looked for `")
         diag_write(m8e_obf_disp(obf, cand))
         diag_write("` relative to `")
         diag_write(m8e_obf_disp(obf, base))
@@ -4942,10 +5213,12 @@ fn m8_resolve_module(*u8 path, i32 is_angle, *u8 base, *u8 pkg_roots, *M8Obf obf
     if (hit != 0 as *u8) { return hit }
     *u8 searched = m8e_std_searched_desc(path, base, obf)
     *u8 avail = m8e_std_available_list()
-    diag_write("error: E201: module `")
+    diag_error_label_code("E201")
+    diag_write("module `")
     diag_write(path)
     diag_write_nl("` not found")
-    diag_write("  = help: searched: ")
+    diag_help_label()
+    diag_write("searched: ")
     diag_write(searched)
     diag_write(". Bundled modules: ")
     diag_write(avail)
@@ -5130,7 +5403,8 @@ fn m8_load_file(*M8Loader ld, *u8 path) -> bool {
     i64 n = 0
     *u8 src = m8_read_file(path, &n)
     if (src == 0 as *u8) {
-        diag_write("error: E201: cannot read module `")
+        diag_error_label_code("E201")
+        diag_write("cannot read module `")
         diag_write(m8e_obf_disp(ld->obf, path))
         diag_write_nl("`")
         ld->err = 1
@@ -5184,7 +5458,7 @@ fn m8_load_file(*M8Loader ld, *u8 path) -> bool {
         if (d->icount > 0) {
             i64 mn = 0
             *u8 msrc = m8_read_file(resolved, &mn)
-            if (msrc == 0 as *u8) { diag_write("error: E201: cannot read module `"); diag_write(m8e_obf_disp(ld->obf, resolved)); diag_write_nl("`"); ld->err = 1; return false }
+            if (msrc == 0 as *u8) { diag_error_label_code("E201"); diag_write("cannot read module `"); diag_write(m8e_obf_disp(ld->obf, resolved)); diag_write_nl("`"); ld->err = 1; return false }
             i64 ii = 0
             while (ii < d->icount) {
                 *u8 iname = d->inames[ii] as *u8
@@ -5199,12 +5473,14 @@ fn m8_load_file(*M8Loader ld, *u8 path) -> bool {
                     *u8 avail = alloc(2048)
                     i64 avlen = 0
                     m8_collect_available(msrc, mn, avail, 2048, &avlen)
-                    diag_write("error: E202: module `")
+                    diag_error_label_code("E202")
+                    diag_write("module `")
                     diag_write(d->path)
                     diag_write("` has no exported item `")
                     diag_write(iname)
                     diag_write_nl("`")
-                    diag_write("  = help: available items in `")
+                    diag_help_label()
+                    diag_write("available items in `")
                     diag_write(m8e_obf_disp(ld->obf, resolved))
                     diag_write("`: ")
                     diag_write_nl(avail)
@@ -5738,7 +6014,7 @@ fn gen_mono(*u8 src, i64 src_n, *i32 gerr) -> *u8 {
                                 i64 want = gen_arg_count(tparams)
                                 i64 got = gen_arg_count(args)
                                 if (want != got) {
-                                    diag_write("error[E131]: ")
+                                    diag_error_label_code("E131")
                                     diag_write("generic `")
                                     diag_write(nm)
                                     diag_write("` expects ")
@@ -5822,10 +6098,12 @@ fn gen_mono(*u8 src, i64 src_n, *i32 gerr) -> *u8 {
                             i = j
                             continue
                         }
-                        diag_write("error[E130]: cannot infer generic type parameter for `")
+                        diag_error_label_code("E130")
+                        diag_write("cannot infer generic type parameter for `")
                         diag_write(nm)
                         diag_write_nl("`")
-                        diag_write_nl("  = help: provide explicit type arguments")
+                        diag_help_label()
+                        diag_write_nl("provide explicit type arguments")
                         *gerr = 1
                         i = src_n
                         continue
@@ -5883,10 +6161,12 @@ fn gen_mono(*u8 src, i64 src_n, *i32 gerr) -> *u8 {
                 if (selfp1 >= 0) {
                     *u8 bodypart = (inst as i64 + selfp1) as *u8
                     if (gen_contains(bodypart, selfref)) {
-                        diag_write("error[E133]: recursive generic struct `")
+                        diag_error_label_code("E133")
+                        diag_write("recursive generic struct `")
                         diag_write(base)
                         diag_write_nl("` is not supported yet")
-                        diag_write_nl("  = help: use a raw pointer and a concrete struct instead")
+                        diag_help_label()
+                        diag_write_nl("use a raw pointer and a concrete struct instead")
                         *gerr = 1
                     }
                 }
@@ -6098,10 +6378,10 @@ fn m8_cmdline_count(*u8 buf, i64 n) -> i64 {
 
 
 fn m8e_err(*u8 msg, *u8 help) {
-    diag_write("error: ")
+    diag_error_label_plain()
     diag_write_nl(msg)
     if (help != 0 as *u8) {
-        diag_write("  = help: ")
+        diag_help_label()
         diag_write_nl(help)
     }
 }
@@ -7087,6 +7367,8 @@ fn m8e_compile_file(*u8 inpath, *u8 outbin, bool emit_llvm, bool strip, bool rel
     *u8 seen = alloc(65536)
     *seen = 0
     *M8Obf obf = m8e_obf_new(obf_paths)
+    *u8 diag_file = inpath
+    if (obf_paths) { diag_file = m8e_obf_disp(obf, inpath) }
     M8Loader ld = M8Loader { out: merged, len: 0, cap: 4 * 1024 * 1024, seen: seen, seen_n: 0, seen_cap: 65536, err: 0, pkg_roots: pkg_roots, obf: obf }
     if (!m8_load_file(&ld, inpath)) { return 1 }
     *u8 src = ld.out
@@ -7098,7 +7380,7 @@ fn m8e_compile_file(*u8 inpath, *u8 outbin, bool emit_llvm, bool strip, bool rel
     if (generr != 0) { return 1 }
     src_n = st.str_length(src)
 
-    if (!sem_check(src, src_n)) { return 1 }
+    if (!sem_check(src, src_n, diag_file)) { return 1 }
 
     *u8 ll_path = m8_path_ll(outbin)
     *u8 gl_path = str_cat2(ll_path, ".gl.tmp")
@@ -7107,7 +7389,8 @@ fn m8e_compile_file(*u8 inpath, *u8 outbin, bool emit_llvm, bool strip, bool rel
     *u8 gl = fopen(gl_path, "wb")
     *u8 bd = fopen(bd_path, "wb")
     if (gl == 0 as *u8 || bd == 0 as *u8) {
-        diag_write_nl("error: cannot create temp files")
+        diag_error_label_plain()
+        diag_write_nl("cannot create temp files")
         return 1
     }
 
@@ -7150,7 +7433,7 @@ fn m8e_compile_file(*u8 inpath, *u8 outbin, bool emit_llvm, bool strip, bool rel
     *i64 cont_stk = alloc(8 * 64) as *i64
     *DefEntry defs_buf = alloc(sizeof(DefEntry) * 256) as *DefEntry
     *i64 loop_scope_stk = alloc(8 * 64) as *i64
-    CG cg = CG { tmp: 0, lbl: 0, stri: 0, last_ptr: false, src: src, src_n: src_n, locals: locals_buf, locals_cap: 4096, locals_len: 0, ltypes: ltypes_buf, ltypes_cap: 8192, ltypes_len: 0, strf: gl, fnbuf: fn_path, brk_stk: brk_stk, brk_n: 0, cont_stk: cont_stk, cont_n: 0, cur_ret: "void", cur_is_main: false, sret_addr: 0, cur_sret: false, cur_fallible: false, err_addr: 0, diag_err: 0, last_call_name: "", defs: defs_buf, defs_n: 0, defs_cap: 256, scope_depth: 0, loop_scope_stk: loop_scope_stk, loop_scope_n: 0, freestanding: freestanding, target: target, obf_strings: obf_strings, obf_key: obf_key }
+    CG cg = CG { tmp: 0, lbl: 0, stri: 0, last_ptr: false, src: src, src_n: src_n, locals: locals_buf, locals_cap: 4096, locals_len: 0, ltypes: ltypes_buf, ltypes_cap: 8192, ltypes_len: 0, strf: gl, fnbuf: fn_path, brk_stk: brk_stk, brk_n: 0, cont_stk: cont_stk, cont_n: 0, cur_ret: "void", cur_is_main: false, sret_addr: 0, cur_sret: false, cur_fallible: false, err_addr: 0, diag_err: 0, last_call_name: "", defs: defs_buf, defs_n: 0, defs_cap: 256, scope_depth: 0, loop_scope_stk: loop_scope_stk, loop_scope_n: 0, freestanding: freestanding, target: target, obf_strings: obf_strings, obf_key: obf_key, cur_line: 0, cur_col: 0, cur_len: 1, cur_file: diag_file }
     P q = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
     next_tok(&q)
     skip_nl(&q)
@@ -7185,7 +7468,8 @@ fn m8e_compile_file(*u8 inpath, *u8 outbin, bool emit_llvm, bool strip, bool rel
     *u8 g1 = fopen(gl_path, "rb")
     *u8 b1 = fopen(bd_path, "rb")
     if (out == 0 as *u8 || g1 == 0 as *u8 || b1 == 0 as *u8) {
-        diag_write_nl("error: cannot open temp files")
+        diag_error_label_plain()
+        diag_write_nl("cannot open temp files")
         return 1
     }
     if (obf_paths) {
@@ -7563,56 +7847,115 @@ fn m8e_pkg_cmd_run(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
     return m8e_run_binary(out, pargs, pn)
 }
 
+fn help_paint(*u8 out, *i64 len, bool col, *u8 code, *u8 text) {
+    if (col) { m8e_shell_add(out, len, ansi_wrap(code)) }
+    m8e_shell_add(out, len, text)
+    if (col) { m8e_shell_add(out, len, ansi_wrap("0m")) }
+}
+
+fn m8_help_text(bool col) -> *u8 {
+    *u8 out = alloc(8192)
+    *i64 len = alloc(8) as *i64
+    *len = 0
+    help_paint(out, len, col, "1m", "Qorx compiler")
+    m8e_shell_add(out, len, " (")
+    help_paint(out, len, col, "1;36m", "qorxc")
+    m8e_shell_add(out, len, ")\n\n")
+    help_paint(out, len, col, "1m", "Usage:")
+    m8e_shell_add(out, len, "\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "1;36m", "qorxc")
+    m8e_shell_add(out, len, " ")
+    help_paint(out, len, col, "1;36m", "run")
+    m8e_shell_add(out, len, " ")
+    help_paint(out, len, col, "33m", "<file.qrx>")
+    m8e_shell_add(out, len, " [options]   Compile and run a file\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "1;36m", "qorxc")
+    m8e_shell_add(out, len, " ")
+    help_paint(out, len, col, "33m", "<file.qrx>")
+    m8e_shell_add(out, len, " [options]       Compile a file\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "1;36m", "qorxc")
+    m8e_shell_add(out, len, " ")
+    help_paint(out, len, col, "1;36m", "run")
+    m8e_shell_add(out, len, " [options]              Build and run the current package\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "1;36m", "qorxc")
+    m8e_shell_add(out, len, " ")
+    help_paint(out, len, col, "1;36m", "build")
+    m8e_shell_add(out, len, " [options]            Build the current package\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "1;36m", "qorxc")
+    m8e_shell_add(out, len, " ")
+    help_paint(out, len, col, "1;36m", "new")
+    m8e_shell_add(out, len, " ")
+    help_paint(out, len, col, "33m", "<dir>")
+    m8e_shell_add(out, len, "                  Create a new package\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "1;36m", "qorxc")
+    m8e_shell_add(out, len, " ")
+    help_paint(out, len, col, "1;36m", "init")
+    m8e_shell_add(out, len, " [dir]                 Initialize a package\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "1;36m", "qorxc")
+    m8e_shell_add(out, len, " ")
+    help_paint(out, len, col, "1;36m", "std")
+    m8e_shell_add(out, len, " <command>              Manage the standard library\n\n")
+    help_paint(out, len, col, "1m", "Options:")
+    m8e_shell_add(out, len, "\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "32m", "-o")
+    m8e_shell_add(out, len, " ")
+    help_paint(out, len, col, "33m", "<name>")
+    m8e_shell_add(out, len, "          Output file name\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "32m", "-s")
+    m8e_shell_add(out, len, ", ")
+    help_paint(out, len, col, "32m", "--strip")
+    m8e_shell_add(out, len, "        Strip symbols and remove build-id\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "32m", "--release")
+    m8e_shell_add(out, len, "          Optimize output (-O2)\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "32m", "--emit-llvm")
+    m8e_shell_add(out, len, "        Emit LLVM IR only (.ll)\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "32m", "--obf-paths")
+    m8e_shell_add(out, len, "        Hash source/std paths to random 8-char IDs\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "32m", "--obf-strings")
+    m8e_shell_add(out, len, "      Encrypt string literals (XOR, stack decrypt/wipe)\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "32m", "--obfuscate")
+    m8e_shell_add(out, len, "        Enable available obfuscation and imply --strip\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "32m", "--freestanding")
+    m8e_shell_add(out, len, "     Compile freestanding object (no OS runtime)\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "32m", "--target")
+    m8e_shell_add(out, len, " ")
+    help_paint(out, len, col, "33m", "<triple>")
+    m8e_shell_add(out, len, "  Set target triple\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "32m", "-h")
+    m8e_shell_add(out, len, ", ")
+    help_paint(out, len, col, "32m", "--help")
+    m8e_shell_add(out, len, "         Show this help\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "32m", "-V")
+    m8e_shell_add(out, len, ", ")
+    help_paint(out, len, col, "32m", "--version")
+    m8e_shell_add(out, len, "      Show version")
+    return out
+}
+
 fn m8_print_help() {
-    println "Qorx compiler (qorxc)"
-    println ""
-    println "Usage:"
-    println "  qorxc run <file.qrx> [options]   Compile and run a file"
-    println "  qorxc <file.qrx> [options]       Compile a file"
-    println "  qorxc run [options]              Build and run the current package"
-    println "  qorxc build [options]            Build the current package"
-    println "  qorxc new <dir>                  Create a new package"
-    println "  qorxc init [dir]                 Initialize a package"
-    println "  qorxc std <command>              Manage the standard library"
-    println ""
-    println "Options:"
-    println "  -o <name>          Output file name"
-    println "  -s, --strip        Strip symbols and remove build-id"
-    println "  --release          Optimize output (-O2)"
-    println "  --emit-llvm        Emit LLVM IR only (.ll)"
-    println "  --obf-paths        Hash source/std paths to random 8-char IDs"
-    println "  --obf-strings      Encrypt string literals (XOR, stack decrypt/wipe)"
-    println "  --obfuscate        Enable available obfuscation and imply --strip"
-    println "  --freestanding     Compile freestanding object (no OS runtime)"
-    println "  --target <triple>  Set target triple"
-    println "  -h, --help         Show this help"
-    println "  -V, --version      Show version"
+    println m8_help_text(colors_on_out())
 }
 
 fn m8_print_help_err() {
-    diag_write_nl("Qorx compiler (qorxc)")
-    diag_write_nl("")
-    diag_write_nl("Usage:")
-    diag_write_nl("  qorxc run <file.qrx> [options]   Compile and run a file")
-    diag_write_nl("  qorxc <file.qrx> [options]       Compile a file")
-    diag_write_nl("  qorxc run [options]              Build and run the current package")
-    diag_write_nl("  qorxc build [options]            Build the current package")
-    diag_write_nl("  qorxc new <dir>                  Create a new package")
-    diag_write_nl("  qorxc init [dir]                 Initialize a package")
-    diag_write_nl("  qorxc std <command>              Manage the standard library")
-    diag_write_nl("")
-    diag_write_nl("Options:")
-    diag_write_nl("  -o <name>          Output file name")
-    diag_write_nl("  -s, --strip        Strip symbols and remove build-id")
-    diag_write_nl("  --release          Optimize output (-O2)")
-    diag_write_nl("  --emit-llvm        Emit LLVM IR only (.ll)")
-    diag_write_nl("  --obf-paths        Hash source/std paths to random 8-char IDs")
-    diag_write_nl("  --obf-strings      Encrypt string literals (XOR, stack decrypt/wipe)")
-    diag_write_nl("  --obfuscate        Enable available obfuscation and imply --strip")
-    diag_write_nl("  --freestanding     Compile freestanding object (no OS runtime)")
-    diag_write_nl("  --target <triple>  Set target triple")
-    diag_write_nl("  -h, --help         Show this help")
-    diag_write_nl("  -V, --version      Show version")
+    diag_write_nl(m8_help_text(colors_on_err()))
 }
 
 fn m8e_direct_main(*u8 buf, i64 bn, i64 argc, i64 start, bool run_mode) -> i32 {
@@ -7724,8 +8067,42 @@ fn m8e_direct_main(*u8 buf, i64 bn, i64 argc, i64 start, bool run_mode) -> i32 {
 
 // ---- M8e-E3: std commands ----
 
-fn m8e_std_help_text() -> *u8 {
-    return "qorxc std - standard library tooling\n\nCommands:\n  qorxc std list                       List bundled std modules\n  qorxc std install [options]          Install bundled std modules to disk\n  qorxc std which <module>             Show where a module resolves from\n  qorxc std paths                      Show searched std directories\n\nInstall options:\n  --user             Install to user data dir (~/.local/share/qorx/std)\n  --system           Install to /usr/share/qorx/std\n  --prefix <dir>     Install to <dir>/share/qorx/std\n\nIf no option is given, install tries the system dir and falls back to the user dir.\nModules are also bundled into the compiler, so #using <name> works without installing.\nSet QORX_STD_PATH (path list) to override filesystem std search."
+fn m8e_std_help_text(bool col) -> *u8 {
+    *u8 out = alloc(4096)
+    *i64 len = alloc(8) as *i64
+    *len = 0
+    help_paint(out, len, col, "1m", "qorxc std")
+    m8e_shell_add(out, len, " — standard library tooling\n\n")
+    help_paint(out, len, col, "1m", "Commands:")
+    m8e_shell_add(out, len, "\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "1;36m", "qorxc std list")
+    m8e_shell_add(out, len, "                       List bundled std modules\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "1;36m", "qorxc std install")
+    m8e_shell_add(out, len, " [options]          Install bundled std modules to disk\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "1;36m", "qorxc std which")
+    m8e_shell_add(out, len, " ")
+    help_paint(out, len, col, "33m", "<module>")
+    m8e_shell_add(out, len, "             Show where a module resolves from\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "1;36m", "qorxc std paths")
+    m8e_shell_add(out, len, "                      Show searched std directories\n\n")
+    help_paint(out, len, col, "1m", "Install options:")
+    m8e_shell_add(out, len, "\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "32m", "--user")
+    m8e_shell_add(out, len, "             Install to user data dir (~/.local/share/qorx/std)\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "32m", "--system")
+    m8e_shell_add(out, len, "           Install to /usr/share/qorx/std\n")
+    m8e_shell_add(out, len, "  ")
+    help_paint(out, len, col, "32m", "--prefix")
+    m8e_shell_add(out, len, " ")
+    help_paint(out, len, col, "33m", "<dir>")
+    m8e_shell_add(out, len, "     Install to <dir>/share/qorx/std\n\nIf no option is given, install tries the system dir and falls back to the user dir.\nModules are also bundled into the compiler, so #using <name> works without installing.\nSet QORX_STD_PATH (path list) to override filesystem std search.")
+    return out
 }
 
 fn m8e_std_cwd_or_dot() -> *u8 {
@@ -7797,7 +8174,7 @@ fn m8e_std_cmd_install(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
         *u8 a = m8_cmdline_arg(buf, bn, i)
         if (a == 0 as *u8) { i = i + 1; continue }
         if (st.str_equal(a, "-h") || st.str_equal(a, "--help")) {
-            println m8e_std_help_text()
+            println m8e_std_help_text(colors_on_out())
             return 0
         } else if (st.str_equal(a, "--user")) {
             use_user = true
@@ -7971,16 +8348,16 @@ fn m8e_std_cmd_paths() -> i32 {
 
 fn m8e_std_cmd(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
     if (argc <= start) {
-        diag_write_nl(m8e_std_help_text())
+        diag_write_nl(m8e_std_help_text(colors_on_err()))
         return 1
     }
     *u8 sub = m8_cmdline_arg(buf, bn, start)
     if (sub == 0 as *u8) {
-        diag_write_nl(m8e_std_help_text())
+        diag_write_nl(m8e_std_help_text(colors_on_err()))
         return 1
     }
     if (st.str_equal(sub, "-h") || st.str_equal(sub, "--help")) {
-        println m8e_std_help_text()
+        println m8e_std_help_text(colors_on_out())
         return 0
     }
     if (st.str_equal(sub, "list")) {
@@ -8038,7 +8415,7 @@ fn main() -> i32 {
                 return m8e_std_cmd_install(cmdbuf, cmdn, argc, 2)
             }
             if (st.str_equal(a1, "--help-std")) {
-                println m8e_std_help_text()
+                println m8e_std_help_text(colors_on_out())
                 return 0
             }
             if (st.str_equal(a1, "run")) {

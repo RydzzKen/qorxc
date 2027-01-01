@@ -1,5 +1,20 @@
 use std::io::IsTerminal;
 
+pub fn colors_enabled_stderr() -> bool {
+    colors_enabled(&std::io::stderr())
+}
+
+pub fn colors_enabled_stdout() -> bool {
+    colors_enabled(&std::io::stdout())
+}
+
+fn colors_enabled<T: IsTerminal>(stream: &T) -> bool {
+    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    stream.is_terminal()
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Span {
     pub start: usize,
@@ -25,8 +40,7 @@ impl Diag {
     }
 
     pub fn print(&self, file: &str, src: &str) {
-        let color = std::io::stderr().is_terminal()
-            && std::env::var_os("NO_COLOR").map_or(true, |v| v.is_empty());
+        let color = colors_enabled_stderr();
         let paint = |code: &str, text: &str| {
             if color {
                 format!("\x1b[{}m{}\x1b[0m", code, text)
@@ -46,14 +60,14 @@ impl Diag {
         let bar = paint("1;34", "|");
 
         let (kind, style) = if self.code.starts_with('W') {
-            ("warning", "1;33")
+            ("Warning", "1;93")
         } else {
-            ("error", "1;31")
+            ("Error", "1;91")
         };
         eprintln!(
-            "{}: {}",
-            paint(style, &format!("{}[{}]", kind, self.code)),
-            paint("1;37", &self.msg)
+            "{} {}",
+            paint(style, &format!("{}[{}]:", kind, self.code)),
+            self.msg
         );
         eprintln!("{} {} {}:{}:{}", pad, paint("1;34", "-->"), file, line_no, col);
         eprintln!("{} {}", pad, bar);
@@ -71,7 +85,7 @@ impl Diag {
             paint(style, &"^".repeat(width))
         );
         if let Some(help) = &self.help {
-            eprintln!("{} {}", pad, paint("1;36", &format!("= help: {}", help)));
+            eprintln!("{} {} {}", pad, paint("1;36", "= help:"), help);
         }
         eprintln!();
     }

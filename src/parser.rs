@@ -172,7 +172,7 @@ impl Parser {
     fn next(&mut self) -> Token { let t=self.toks[self.i].clone(); if self.i+1<self.toks.len(){self.i+=1;} t }
     fn eat(&mut self, tok: &Tok) -> bool { if &self.toks[self.i].tok==tok { self.next(); true } else { false } }
     fn expect(&mut self, want: Tok, what:&str) -> Result<Token,Diag> { let t=self.next(); if t.tok==want {Ok(t)} else {Err(Diag::new("E010", format!("expected {}", what), t.span))} }
-    fn ident(&mut self) -> Result<(String,Span),Diag> { let t=self.next(); match t.tok { Tok::Ident(s)=>Ok((s,t.span)), _=>Err(Diag::new("E011","expected a name",t.span)) } }
+    fn ident(&mut self) -> Result<(String,Span),Diag> { let t=self.next(); match t.tok { Tok::Ident(s)=>Ok((s,t.span)), _=>Err(Diag::new("E011","expected a name",t.span).with_help("use an identifier made of letters, digits, and `_` (it cannot start with a digit or be a keyword)")) } }
     fn skip_newlines(&mut self){ while *self.peek()==Tok::Newline { self.next(); } }
     fn peek_past_newlines(&self)->&Tok{ let mut j=self.i; while j<self.toks.len() && self.toks[j].tok==Tok::Newline {j+=1;} &self.toks[j.min(self.toks.len()-1)].tok }
 
@@ -339,7 +339,7 @@ impl Parser {
                 } else { Expr::Var(s,t.span) }
             }
             Tok::LParen=>{ let e=self.expr()?; let close=self.expect(Tok::RParen, "`)`")?; Expr::Group(Box::new(e), Span{start:t.span.start,end:close.span.end}) }
-            _=>return Err(Diag::new("E013","expected a value", t.span)),
+            _=>return Err(Diag::new("E013","expected a value", t.span).with_help("expected an expression such as a literal, variable, call, or parenthesized value")),
         })
     }
 
@@ -428,7 +428,7 @@ impl Parser {
     fn assign_op(tok:&Tok)->Option<AssignOp>{ match tok { Tok::Assign=>Some(AssignOp::Assign),Tok::PlusEq=>Some(AssignOp::Add),Tok::MinusEq=>Some(AssignOp::Sub),Tok::StarEq=>Some(AssignOp::Mul),Tok::SlashEq=>Some(AssignOp::Div),Tok::PercentEq=>Some(AssignOp::Mod),_=>None } }
 
     fn expect_paren_cond(&mut self, keyword:&str)->Result<Expr,Diag>{ if !self.eat(&Tok::LParen) { return Err(Diag::new("E004", format!("expected '(' after '{}' keyword", keyword), self.peek_span())); } let cond=self.expr()?; self.expect(Tok::RParen, "`)`")?; Ok(cond) }
-    fn block(&mut self)->Result<Vec<Stmt>,Diag>{ self.expect(Tok::LBrace, "`{`")?; let mut body=Vec::new(); loop { self.skip_newlines(); if *self.peek()==Tok::RBrace {break;} if *self.peek()==Tok::Eof { return Err(Diag::new("E010","expected `}`", self.peek_span())); } body.push(self.stmt()?); if !matches!(self.peek(), Tok::Newline|Tok::RBrace) { return Err(Diag::new("E015","expected a new line", self.peek_span())); } } self.expect(Tok::RBrace, "`}`")?; Ok(body) }
+    fn block(&mut self)->Result<Vec<Stmt>,Diag>{ if *self.peek()!=Tok::LBrace { return Err(Diag::new("E010","expected `{`", self.peek_span()).with_help("add a block body with `{ ... }` after the signature")); } self.expect(Tok::LBrace, "`{`")?; let mut body=Vec::new(); loop { self.skip_newlines(); if *self.peek()==Tok::RBrace {break;} if *self.peek()==Tok::Eof { return Err(Diag::new("E010","expected `}`", self.peek_span()).with_help("add a closing `}` to finish this block")); } body.push(self.stmt()?); if !matches!(self.peek(), Tok::Newline|Tok::RBrace) { return Err(Diag::new("E015","expected a new line", self.peek_span()).with_help("separate statements with a new line")); } } self.expect(Tok::RBrace, "`}`")?; Ok(body) }
 
     fn parse_else_handler(&mut self) -> Result<Option<(Option<(String, Span)>, Vec<Stmt>, Span)>, Diag> {
         let is_else = matches!(self.peek(), Tok::Ident(s) if s == "else");
@@ -556,7 +556,7 @@ impl Parser {
             return Ok(Stmt::Match{expr, arms, span:Span{start:span.start,end:close.span.end}});
         }
         if let Some(ty)=Type::from_name(&word) {
-            let (name,nspan)=self.ident()?; if name=="true"||name=="false"||Type::from_name(&name).is_some() { return Err(Diag::new("E014","this word cannot be used as a variable name", nspan)); }
+            let (name,nspan)=self.ident()?; if name=="true"||name=="false"||Type::from_name(&name).is_some() { return Err(Diag::new("E014","this word cannot be used as a variable name", nspan).with_help("choose a different name; keywords and built-in type names are reserved")); }
             if self.eat(&Tok::Assign) {
                 let value=self.expr()?;
                 if let Some((else_bind, else_body, else_span)) = self.parse_else_handler()? { return Ok(Stmt::LetElse{ty,name,span:nspan,value,else_bind,else_body,else_span,volatile:false}); }

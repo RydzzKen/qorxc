@@ -653,9 +653,18 @@ pub fn cmd_run(args: &[String]) {
 }
 
 fn pkg_fail(e: PkgError) -> ! {
-    eprintln!("error: {}", e.msg);
+    let color = crate::diag::colors_enabled_stderr();
+    if color {
+        eprintln!("\x1b[1;91mError:\x1b[0m {}", e.msg);
+    } else {
+        eprintln!("Error: {}", e.msg);
+    }
     if let Some(h) = e.help {
-        eprintln!("  = help: {}", h);
+        if color {
+            eprintln!("  \x1b[1;36m= help:\x1b[0m {}", h);
+        } else {
+            eprintln!("  = help: {}", h);
+        }
     }
     exit(1)
 }

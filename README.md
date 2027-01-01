@@ -83,6 +83,22 @@ qorxc std paths                        # show searched std directories
 qorxc --help
 ```
 
+### `--target` targets
+
+`--target <triple>` accepts a clang target triple (for example `i386-unknown-none` or `aarch64-unknown-linux-gnu`) or one of these aliases:
+
+| Alias | Expands to |
+|-------|------------|
+| `windows`, `win64`, `windows-x64` | `x86_64-pc-windows-gnu` |
+| `windows-msvc` | `x86_64-pc-windows-msvc` |
+| `windows-x86` | `i686-pc-windows-gnu` |
+| `windows-arm64`, `windows-aarch64` | `aarch64-pc-windows-gnu` |
+| `linux` | `x86_64-unknown-linux-gnu` |
+
+Without `--target`, the host triple comes from `clang -dumpmachine` (falling back to `x86_64-pc-linux-gnu`); with `--freestanding`, the default target is `i386-unknown-none`. Windows targets default to a `.exe` output name, while freestanding builds default to `.o`. The selfhost compiler implements the same aliases and default/fallback behavior.
+
+Note that `linux` means `x86_64-unknown-linux-gnu` (glibc), not "native Linux": on ARM, Android/Termux, or musl hosts omit `--target` to use the host toolchain, or pass the matching host triple. Cross-linking a different Linux target requires that target's sysroot with its C runtime (`Scrt1.o`, `crti.o`), libc, and libgcc; otherwise use `--emit-llvm` or `--freestanding`.
+
 ## Example
 
 ```qorx

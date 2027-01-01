@@ -83,6 +83,22 @@ qorxc std paths                        # tampilkan direktori std yang dicari
 qorxc --help
 ```
 
+### Target `--target`
+
+`--target <triple>` menerima target triple clang (misalnya `i386-unknown-none` atau `aarch64-unknown-linux-gnu`) atau salah satu alias berikut:
+
+| Alias | Menjadi |
+|-------|---------|
+| `windows`, `win64`, `windows-x64` | `x86_64-pc-windows-gnu` |
+| `windows-msvc` | `x86_64-pc-windows-msvc` |
+| `windows-x86` | `i686-pc-windows-gnu` |
+| `windows-arm64`, `windows-aarch64` | `aarch64-pc-windows-gnu` |
+| `linux` | `x86_64-unknown-linux-gnu` |
+
+Tanpa `--target`, target host diambil dari `clang -dumpmachine` (fallback `x86_64-pc-linux-gnu`); dengan `--freestanding`, target default adalah `i386-unknown-none`. Target Windows memakai output `.exe` secara default, sedangkan build freestanding memakai `.o`. Compiler selfhost mengimplementasikan alias dan perilaku default/fallback yang sama.
+
+Perlu dicatat: `linux` berarti `x86_64-unknown-linux-gnu` (glibc), bukan "Linux native". Di ARM, Android/Termux, atau host musl, hilangkan `--target` agar memakai toolchain host, atau pakai target triple host yang sesuai. Cross-link ke target Linux lain membutuhkan sysroot target tersebut beserta C runtime-nya (`Scrt1.o`, `crti.o`), libc, dan libgcc; jika tidak ada, gunakan `--emit-llvm` atau `--freestanding`.
+
 ## Contoh
 
 ```qorx

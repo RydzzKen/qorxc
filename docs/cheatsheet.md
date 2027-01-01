@@ -304,7 +304,7 @@ return
 
 ## Diagnostics
 
-Errors/warnings use codes and source spans.
+Errors/warnings use codes and source spans, rendered as `Error[E...]:` / `Warning[W...]:` with `--> file:line:col`, a source snippet, `^` carets, and optional `= help:` hints. ANSI colors are used only when the output stream is a TTY and `NO_COLOR` is unset or empty (`NO_COLOR=1` disables color). The Rust and selfhost compilers follow the same diagnostic and help formatting conventions.
 
 Common codes (current):
 
@@ -617,6 +617,20 @@ qemu-system-i386 -kernel kernel.elf
 ```
 
 In freestanding mode, `print`/`println` and `io.* <- ...` are not available.
+
+### `--target` aliases
+
+`--target <triple>` forwards any clang target triple (for example `i386-unknown-none`) and recognizes these aliases in both the Rust and selfhost compilers:
+
+| Alias | Triple |
+|-------|--------|
+| `windows`, `win64`, `windows-x64` | `x86_64-pc-windows-gnu` |
+| `windows-msvc` | `x86_64-pc-windows-msvc` |
+| `windows-x86` | `i686-pc-windows-gnu` |
+| `windows-arm64`, `windows-aarch64` | `aarch64-pc-windows-gnu` |
+| `linux` | `x86_64-unknown-linux-gnu` |
+
+The default target is the host triple from `clang -dumpmachine` (fallback `x86_64-pc-linux-gnu`), or `i386-unknown-none` with `--freestanding`. Windows targets default to a `.exe` output; freestanding builds default to `.o`. The `linux` alias specifically means `x86_64-unknown-linux-gnu` (glibc); on ARM, Android/Termux, or musl hosts omit `--target` to use the host toolchain. Cross-linking needs the target sysroot (`Scrt1.o`, `crti.o`, libc, libgcc); otherwise use `--emit-llvm` or `--freestanding`.
 
 ## Inline Assembly and Atomics (M5 bootstrap)
 
