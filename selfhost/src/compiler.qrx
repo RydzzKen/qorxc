@@ -8856,17 +8856,32 @@ fn m8e_up_confirm(*u8 msg) -> bool {
 }
 
 fn m8e_up_help() {
-    println "qorxc upgrade — upgrade qorxc from GitHub releases"
-    println ""
-    println "Usage:"
-    println "  qorxc upgrade [options]"
-    println ""
-    println "Options:"
-    println "  --check            Check for updates without installing"
-    println "  --force            Allow reinstall or downgrade"
-    println "  -y, --yes          Skip confirmation prompt"
-    println "  --version <tag>    Install a specific release tag (vX.Y.Z or X.Y.Z)"
-    println "  -h, --help         Show this help"
+    bool col = colors_on_out()
+    if (col) {
+        println "[1mqorxc upgrade[0m — upgrade qorxc from GitHub releases"
+        println ""
+        println "[1mUsage:[0m"
+        println "  [1;36mqorxc[0m [1;36mupgrade[0m [options]"
+        println ""
+        println "[1mOptions:[0m"
+        println "  [32m--check[0m            Check for updates without installing"
+        println "  [32m--force[0m            Allow reinstall or downgrade"
+        println "  [32m-y[0m, [32m--yes[0m          Skip confirmation prompt"
+        println "  [32m--version[0m [33m<tag>[0m    Install a specific release tag (vX.Y.Z or X.Y.Z)"
+        println "  [32m-h[0m, [32m--help[0m         Show this help"
+    } else {
+        println "qorxc upgrade — upgrade qorxc from GitHub releases"
+        println ""
+        println "Usage:"
+        println "  qorxc upgrade [options]"
+        println ""
+        println "Options:"
+        println "  --check            Check for updates without installing"
+        println "  --force            Allow reinstall or downgrade"
+        println "  -y, --yes          Skip confirmation prompt"
+        println "  --version <tag>    Install a specific release tag (vX.Y.Z or X.Y.Z)"
+        println "  -h, --help         Show this help"
+    }
 }
 
 fn m8e_up_find_checksum(*u8 sumfile, *u8 asset_name) -> *u8 {
@@ -8948,8 +8963,8 @@ fn m8e_upgrade_cmd(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
         *u8 tag_json_path = str_cat2(tmp, "/tag.json")
         *u8 tag_url = str_cat3("https://api.github.com/repos/RydzzKen/qorxc/releases/tags/", selected, "")
         if (!m8e_up_http_get(tag_url, tag_json_path)) {
-            print "Error: release tag not found: "
-            println selected
+            if (colors_on_err()) { print "[1;91mError:[0m release tag not found: [33m"; print selected; println "[0m" }
+            else { print "Error: release tag not found: "; println selected }
             println ""
             // list available tags
             *u8 list_path = str_cat2(tmp, "/list.json")
@@ -8976,7 +8991,7 @@ fn m8e_upgrade_cmd(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
                         i64 qs = q
                         while (q < ln && *((lj as i64 + q) as *u8) != 34) { q = q + 1 }
                         *u8 tv = m8e_up_substr(lj, qs, q - qs)
-                        if (found == 0) { print "  "; print tv; println " (latest)" } else { print "  "; println tv }
+                        if (found == 0) { if (colors_on_err()) { print "  [32m"; print tv; println "[0m [90m(latest)[0m" } else { print "  "; print tv; println " (latest)" } } else { if (colors_on_err()) { print "  [36m"; print tv; println "[0m" } else { print "  "; println tv } }
                         i64 d = m8e_up_distance(selected, tv)
                         if (d < bestd) { bestd = d; best = tv }
                         found = found + 1
@@ -8985,8 +9000,7 @@ fn m8e_upgrade_cmd(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
                     if (best != 0 as *u8 && bestd <= 20 && !st.str_equal(best, selected)) {
                         println ""
                         println "Did you mean?"
-                        print "  "
-                        println best
+                        if (colors_on_err()) { print "  [32m"; print best; println "[0m" } else { print "  "; println best }
                     }
                 }
             }
@@ -9003,44 +9017,47 @@ fn m8e_upgrade_cmd(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
 
     *u8 current = m8e_up_norm_tag("0.3.3")
     *u8 target = m8e_up_target()
+    bool col = colors_on_out()
     print "Current version:  "
-    println current
+    if (col) { if (st.str_equal(current, latest)) { print "[32m" } else { print "[33m" } }
+    print current
+    if (col) { println "[0m" } else { println "" }
     print "Latest release:   "
+    if (col) { print "[32m" }
     print latest
-    println " (latest)"
-    if (version != 0 as *u8) { print "Selected release: "; println selected }
+    if (col) { print "[0m [90m(latest)[0m"; println "" } else { println " (latest)" }
+    if (version != 0 as *u8) { print "Selected release: "; if (col) { print "[33m" }; print selected; if (col) { println "[0m" } else { println "" } }
     print "Target:           "
-    println target
+    if (col) { print "[36m" }
+    print target
+    if (col) { println "[0m" } else { println "" }
     println ""
 
     i32 cmp_sel = m8e_up_cmp(current, selected)
     i32 cmp_latest = m8e_up_cmp(current, latest)
 
     if (check_only) {
-        if (cmp_latest < 0) { print "Update available: "; print current; print " -> "; println latest; println "Run `qorxc upgrade` to install." }
-        else { if (cmp_latest == 0) { println "qorxc is already up to date." } else { print "Current version is newer than latest release ("; print current; print " > "; print latest; println ")." } }
+        if (cmp_latest < 0) { print "Update available: "; if (col) { print "[33m" }; print current; if (col) { print "[0m" }; print " -> "; if (col) { print "[32m" }; print latest; if (col) { println "[0m" } else { println "" }; if (col) { println "Run [1mqorxc upgrade[0m to install." } else { println "Run `qorxc upgrade` to install." } }
+        else { if (cmp_latest == 0) { if (col) { println "[92m[1mqorxc is already up to date.[0m" } else { println "qorxc is already up to date." } } else { print "Current version is newer than latest release ("; print current; print " > "; print latest; println ")." } }
         system(str_cat2("rm -rf ", tmp))
         return 0
     }
 
     if (cmp_sel == 0 && !force) {
-        println "qorxc is already up to date."
-        println "Use --force to reinstall the same version."
+        if (col) { println "[92m[1mqorxc is already up to date.[0m" } else { println "qorxc is already up to date." }
+        if (col) { println "Use [1m--force[0m to reinstall the same version." } else { println "Use --force to reinstall the same version." }
         system(str_cat2("rm -rf ", tmp))
         return 0
     }
     if (cmp_sel > 0 && !force) {
-        print "Selected version is older than current version ("
-        print current
-        print " -> "
-        print selected
-        println ")."
-        println "Downgrade requires --force."
+        if (col) { print "[33m[1mWarning:[0m selected version is older than current version ("; print "[32m"; print current; print "[0m -> [33m"; print selected; println "[0m)." } else { print "Selected version is older than current version ("; print current; print " -> "; print selected; println ")." }
+        if (col) { println "Downgrade requires [1m--force[0m." } else { println "Downgrade requires --force." }
+        if (col) { print "Run [1mqorxc upgrade --version "; print selected; println " --force[0m to downgrade." } else { print "Run `qorxc upgrade --version "; print selected; println " --force` to downgrade." }
         system(str_cat2("rm -rf ", tmp))
         return 0
     }
-    if (cmp_sel == 0 && force) { println "Reinstall requested with --force." }
-    if (cmp_sel > 0 && force) { println "Downgrade requested with --force." }
+    if (cmp_sel == 0 && force) { if (col) { println "[33mReinstall requested with --force.[0m" } else { println "Reinstall requested with --force." } }
+    if (cmp_sel > 0 && force) { if (col) { println "[33mDowngrade requested with --force.[0m" } else { println "Downgrade requested with --force." } }
 
     *u8 asset_name = str_cat2("qorxc-", selected)
     asset_name = str_cat2(asset_name, "-")
@@ -9064,10 +9081,14 @@ fn m8e_upgrade_cmd(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
     }
 
     print "Downloading: "
-    println asset_name
+    if (col) { print "[36m" }
+    print asset_name
+    if (col) { println "[0m" } else { println "" }
     if (!m8e_up_download(asset_url, asset_path)) { m8e_err("failed to download release asset", "check your internet connection and release assets"); system(str_cat2("rm -rf ", tmp)); return 1 }
     print "Downloading: "
-    println sums_name
+    if (col) { print "[36m" }
+    print sums_name
+    if (col) { println "[0m" } else { println "" }
     if (!m8e_up_download(sums_url, sums_path)) { m8e_err("failed to download SHA256SUMS", "check your internet connection and release assets"); system(str_cat2("rm -rf ", tmp)); return 1 }
 
     print "Verifying SHA256... "
@@ -9095,7 +9116,7 @@ fn m8e_upgrade_cmd(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
         system(str_cat2("rm -rf ", tmp))
         return 1
     }
-    println "ok"
+    if (col) { println "[32mok[0m" } else { println "ok" }
 
     *u8 extract_dir = str_cat2(tmp, "/extract")
     system(str_cat3("mkdir -p ", extract_dir, " >/dev/null 2>&1"))
@@ -9170,11 +9191,15 @@ fn m8e_upgrade_cmd(*u8 buf, i64 bn, i64 argc, i64 start) -> i32 {
     }
     system(str_cat2("rm -rf ", tmp))
 
-    if (cmp_sel == 0) { print "Reinstalled qorxc: " }
-    else { if (cmp_sel > 0) { print "Downgraded qorxc: " } else { print "Upgraded qorxc: " } }
+    if (cmp_sel == 0) { if (col) { print "[32m[1mReinstalled qorxc:[0m " } else { print "Reinstalled qorxc: " } }
+    else { if (cmp_sel > 0) { if (col) { print "[32m[1mDowngraded qorxc:[0m " } else { print "Downgraded qorxc: " } } else { if (col) { print "[32m[1mUpgraded qorxc:[0m " } else { print "Upgraded qorxc: " } } }
+    if (col) { print "[33m" }
     print current
+    if (col) { print "[0m" }
     print " -> "
-    println selected
+    if (col) { print "[32m" }
+    print selected
+    if (col) { println "[0m" } else { println "" }
     return 0
 }
 

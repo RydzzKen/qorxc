@@ -129,6 +129,8 @@ M8d (self-hosting) is split into stages:
 
 This is the Rust-inspired direction for Qorx: compile-time safety with zero/cost-equivalent runtime overhead, while preserving raw-pointer escape hatches for FFI, MMIO, and kernels.
 
+The safety model must remain compile-time only (no GC, no hidden runtime, no borrow-check runtime) and must stay compatible with hosted, freestanding/kernel, and future WASM targets.
+
 | Milestone | Content | Done when | Status |
 | --- | --- | --- | --- |
 | M9 | Ownership and `unsafe` boundary: move/drop semantics for resources, explicit `unsafe` for raw pointers/FFI/MMIO, safe buffers/slices | Safe buffers/files release resources without GC; FFI/kernel code still works through explicit `unsafe` | `[ ]` |
@@ -140,6 +142,7 @@ Open design decisions:
 - How strict the ownership/aliasing model should be, and how much ergonomics/lifetime inference to support.
 - Interaction between ownership, generics/collections (M8), and `unsafe` APIs in `std`.
 - Whether basic ownership/move rules should land earlier alongside M8 generics/collections, before the full borrow checker in Phase 4.
+- How `defer` and explicit `unsafe` interoperate with ownership/borrowing in low-level freestanding/kernel code and future WASM targets.
 
 ## Phase 5 — Hardening and release tooling (planned, optional)
 
@@ -178,7 +181,7 @@ Goal: make the self-hosted `qorxc` installable as a prebuilt binary so end users
 | --- | --- | --- | --- |
 | M12a | Release artifacts: GitHub Actions builds the self-hosted `qorxc` for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` on version tags, runs smoke tests, and publishes tarballs plus `SHA256SUMS` | A tagged release publishes downloadable binaries for both Linux targets with verified checksums | `[x]` |
 | M12b | Binary installer: add `scripts/install.sh` that detects OS/arch, downloads the matching release asset, verifies SHA256, installs `qorxc` to a user-local bin by default, warns when `clang` is missing (no auto-install), and uses TTY-aware color with `NO_COLOR` support | Users can install `qorxc` with one command without Cargo/Rust; installer is clear in TTY and plain in CI/logs | `[x]` |
-| M12c | Self-upgrade command: `qorxc upgrade [--force] [-y\|--yes] [--version <tag>] [--check]` fetches release metadata/assets from GitHub Releases, verifies `SHA256SUMS`, and atomically replaces the local self-hosted `qorxc` binary | Users can check/upgrade/reinstall/downgrade `qorxc` safely from the CLI (with explicit `--force` for reinstall/downgrade) in both Rust and selfhost compilers | `[ ]` |
+| M12c | Self-upgrade command: `qorxc upgrade [--force] [-y\|--yes] [--version <tag>] [--check]` fetches release metadata/assets from GitHub Releases, verifies `SHA256SUMS`, and atomically replaces the local self-hosted `qorxc` binary | Users can check/upgrade/reinstall/downgrade `qorxc` safely from the CLI (with explicit `--force` for reinstall/downgrade) in both Rust and selfhost compilers | `[x]` |
 | M12d | Self-host compiler modularization: split `selfhost/src/compiler.qrx` into focused modules (lexer/parser/AST, sema/types, codegen, driver/CLI, package/std helpers) with no behavior changes | Self-hosted compiler is easier to maintain and extend; module split passes full tests and fixed-point bootstrap remains stable | `[ ]` |
 
 Notes:
@@ -188,6 +191,22 @@ Notes:
 - `scripts/install-selfhost.sh` remains the source/bootstrap install path for developers.
 - M12c plan: `--check` reports current/latest target status without installing; default upgrade installs the latest release; `--version <tag>` targets a specific release (accept `vX.Y.Z` or `X.Y.Z`); reinstall/downgrade requires `--force`; wrong tags should show available versions (mark latest) and a "Did you mean?" suggestion when close.
 - M12d plan: do this as a mechanical refactor after M12c (no behavior changes), split incrementally with `tests/run.sh` and fixed-point self-build checks after each step.
+
+## Phase 8 — Platform targets and app delivery (planned)
+
+Goal: follow a Rust-like delivery path for Qorx (native, kernel, and web/app targets) while keeping the core promise: no GC and no hidden runtime.
+
+| Milestone | Content | Done when | Status |
+| --- | --- | --- | --- |
+| M13a | WebAssembly target bootstrap: `wasm32`/`wasm32-wasi` target support in the driver/codegen pipeline (LLVM IR/object/output naming), freestanding-friendly runtime assumptions | Qorx programs can be compiled to a `.wasm` artifact for a supported wasm target | `[ ]` |
+| M13b | WASM/host interop without hidden runtime: explicit imports/exports, C ABI/extern conventions where applicable, and minimal host bindings (WASI/browser host) defined by the program | A Qorx WASM module can call host functions and expose exports with no GC and no hidden runtime | `[ ]` |
+| M13c | Web and app delivery workflow: examples/tooling for backend (native) and frontend (WASM) apps, plus packaging/docs for supported deployment targets | Sample backend and WASM frontend apps build and run using documented Qorx workflows | `[ ]` |
+
+Notes:
+- Native backend remains the primary path for servers/CLI/compute-heavy services; WASM is the primary path for browser/frontend delivery.
+- Web/frontend support must not introduce a hidden runtime; host integration is explicit (imports/exports/WASI/browser APIs).
+- Memory-safety features from Phase 4 apply to hosted, freestanding/kernel, and WASM targets.
+- Mobile/desktop app packaging may be added later as follow-up milestones after the WASM/native delivery path is stable.
 
 ## Related documents
 

@@ -1194,6 +1194,16 @@ fn cmd_upgrade(args: &[String]) {
         }
     }
 
+    let color = color_stdout();
+    let cerr = color_stderr();
+    let (b, d, r, g, bg, y, red, c, gr) = if color {
+        ("\x1b[1m", "\x1b[2m", "\x1b[0m", "\x1b[32m", "\x1b[92m", "\x1b[33m", "\x1b[31m", "\x1b[36m", "\x1b[90m")
+    } else { ("","","","","","","","","") };
+    let (rb, rr, rg, ry, rc, rgr) = if cerr {
+        ("\x1b[1m", "\x1b[0m", "\x1b[32m", "\x1b[33m", "\x1b[36m", "\x1b[90m")
+    } else { ("","","","","","") };
+    let _ = (d, red, rb, rr, rg, ry, rc, rgr);
+
     let current = normalize_release_tag(VERSION);
     let target = release_target();
     let latest_json = match http_get_text("https://api.github.com/repos/RydzzKen/qorxc/releases/latest") {
@@ -1208,7 +1218,7 @@ fn cmd_upgrade(args: &[String]) {
             Ok(s) => s,
             Err(_) => {
                 let tags = list_release_tags().unwrap_or_default();
-                eprintln!("{} release tag not found: {}", err_prefix(), selected);
+                eprintln!("{} release tag not found: {}{}{}", err_prefix(), if cerr{"\x1b[33m"}else{""}, selected, if cerr{"\x1b[0m"}else{""});
                 if !tags.is_empty() {
                     let mut best: Option<String> = None;
                     let mut bestd = i64::MAX;
@@ -1220,13 +1230,14 @@ fn cmd_upgrade(args: &[String]) {
                         if bestd <= 20 && b != selected {
                             eprintln!();
                             eprintln!("Did you mean?");
-                            eprintln!("  {}", b);
+                            eprintln!("  {}{}{}", if cerr{"\x1b[32m"}else{""}, b, if cerr{"\x1b[0m"}else{""});
                         }
                     }
                     eprintln!();
                     eprintln!("Available versions:");
                     for (i,t) in tags.iter().enumerate() {
-                        if i == 0 { eprintln!("  {} (latest)", t); } else { eprintln!("  {}", t); }
+                        if i == 0 { eprintln!("  {}{}{} {}(latest){}", if cerr{"\x1b[32m"}else{""}, t, if cerr{"\x1b[0m"}else{""}, if cerr{"\x1b[90m"}else{""}, if cerr{"\x1b[0m"}else{""}); }
+                        else { eprintln!("  {}{}{}", if cerr{"\x1b[36m"}else{""}, t, if cerr{"\x1b[0m"}else{""}); }
                     }
                 }
                 eprintln!();
@@ -1239,30 +1250,32 @@ fn cmd_upgrade(args: &[String]) {
     };
 
     let selected_tag = json_find_string(&selected_json, "tag_name").unwrap_or_else(|| selected.clone());
-    println!("Current version:  {}", current);
-    println!("Latest release:   {}{}", latest, if latest!="unknown"{" (latest)"} else {""});
-    if version.is_some() { println!("Selected release: {}", selected_tag); }
-    println!("Target:           {}", target);
+    let cur_col = if semver_cmp(&current, &latest) == 0 { g } else { y };
+    println!("Current version:  {}{}{}", cur_col, current, r);
+    println!("Latest release:   {}{}{} {}(latest){}", g, latest, r, gr, r);
+    if version.is_some() { println!("Selected release: {}{}{}", y, selected_tag, r); }
+    println!("Target:           {}{}{}", c, target, r);
     println!();
 
     if check_only {
         match semver_cmp(&current, &latest) {
-            -1 => { println!("Update available: {} -> {}", current, latest); println!("Run `qorxc upgrade` to install."); }
-            0 => { println!("qorxc is already up to date."); }
-            _ => { println!("Current version is newer than latest release ({} > {}).", current, latest); }
+            -1 => { println!("Update available: {}{}{} -> {}{}{}", y, current, r, g, latest, r); println!("Run {b}qorxc upgrade{r} to install."); }
+            0 => { println!("{bg}{b}qorxc is already up to date.{r}"); }
+            _ => { println!("Current version is newer than latest release ({}{}{} > {}{}{}).", g, current, r, y, latest, r); }
         }
         return;
     }
 
     let cmp_sel = semver_cmp(&current, &selected_tag);
     if cmp_sel == 0 && !force {
-        println!("qorxc is already up to date.");
-        println!("Use --force to reinstall the same version.");
+        println!("{bg}{b}qorxc is already up to date.{r}");
+        println!("Use {b}--force{r} to reinstall the same version.");
         return;
     }
     if cmp_sel == 1 && !force {
-        println!("Selected version is older than current version ({} -> {}).", current, selected_tag);
-        println!("Downgrade requires --force.");
+        println!("{y}{b}Warning:{r} selected version is older than current version ({}{}{} -> {}{}{}).", g, current, r, y, selected_tag, r);
+        println!("Downgrade requires {b}--force{r}.");
+        println!("Run {b}qorxc upgrade --version {selected_tag} --force{r} to downgrade.");
         return;
     }
     if cmp_sel == -1 && version.is_none() {
@@ -1274,13 +1287,14 @@ fn cmd_upgrade(args: &[String]) {
     let asset_url = release_asset_url(&selected_json, &asset_name).unwrap_or_else(|| format!("https://github.com/RydzzKen/qorxc/releases/download/{}/{}", selected_tag, asset_name));
     let sums_url = release_asset_url(&selected_json, &sums_name).unwrap_or_else(|| format!("https://github.com/RydzzKen/qorxc/releases/download/{}/SHA256SUMS", selected_tag));
 
-    if cmp_sel == 0 && force { println!("Reinstall requested with --force."); }
-    if cmp_sel == 1 && force { println!("Downgrade requested with --force."); }
+    if cmp_sel == 0 && force { println!("{y}Reinstall requested with --force.{r}"); }
+    if cmp_sel == 1 && force { println!("{y}Downgrade requested with --force.{r}"); }
 
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("qorxc"));
     let install_path = exe.canonicalize().unwrap_or(exe);
     if !yes {
-        let ok = confirm_prompt(&format!("Install qorxc {} to {}?", selected_tag, install_path.display()));
+        let prompt = format!("Install qorxc {}{}{} to {}{}{}?", g, selected_tag, r, c, install_path.display(), r);
+        let ok = confirm_prompt(&prompt);
         if !ok { println!("Cancelled."); return; }
     }
 
@@ -1289,15 +1303,15 @@ fn cmd_upgrade(args: &[String]) {
     let asset_path = tmp.join(&asset_name);
     let sums_path = tmp.join(&sums_name);
 
-    println!("Downloading: {}", asset_name);
+    println!("Downloading: {}{}{}", c, asset_name, r);
     if let Err(e) = download_file(&asset_url, &asset_path) { let _ = std::fs::remove_dir_all(&tmp); fail_with_hint(&e, Some("check your internet connection and release assets")); }
-    println!("Downloading: {}", sums_name);
+    println!("Downloading: {}{}{}", c, sums_name, r);
     if let Err(e) = download_file(&sums_url, &sums_path) { let _ = std::fs::remove_dir_all(&tmp); fail_with_hint(&e, Some("check your internet connection and release assets")); }
     print!("Verifying SHA256... ");
     use std::io::{self, Write};
     io::stdout().flush().ok();
     if let Err(e) = verify_sha256sum_file(&sums_path, &asset_name, &asset_path) { let _ = std::fs::remove_dir_all(&tmp); fail_with_hint(&e, Some("the downloaded file may be corrupted; try again")); }
-    println!("ok");
+    println!("{g}ok{r}");
 
     let extract_dir = tmp.join("extract");
     let _ = std::fs::create_dir_all(&extract_dir);
@@ -1346,7 +1360,7 @@ fn cmd_upgrade(args: &[String]) {
     let _ = std::fs::remove_dir_all(&tmp);
 
     let verb = if cmp_sel == 0 { "Reinstalled" } else if cmp_sel == 1 { "Downgraded" } else { "Upgraded" };
-    println!("{} qorxc: {} -> {}", verb, current, selected_tag);
+    println!("{g}{b}{verb} qorxc:{r} {}{}{} -> {}{}{}", y, current, r, g, selected_tag, r);
 }
 
 fn main() {
