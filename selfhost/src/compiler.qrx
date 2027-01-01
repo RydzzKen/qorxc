@@ -1211,6 +1211,31 @@ fn is_extern_fn(*u8 src, i64 src_n, *u8 fname) -> bool {
     }
     return false
 }
+fn has_global_let(*u8 src, i64 src_n, *u8 name) -> bool {
+    P p = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
+    next_tok(&p); skip_nl(&p)
+    while (!is_k(&p, K.KEof)) {
+        if (is_hash_tok(&p)) { skip_hash_attr(&p); skip_nl(&p); continue }
+        if (is_ident(&p, "fn") || is_ident(&p, "extern") || is_ident(&p, "struct") || is_ident(&p, "enum")) {
+            next_tok(&p)
+            while (!is_k(&p, K.KEof) && !is_k(&p, K.KLBrace) && !is_k(&p, K.KNl) && !is_k(&p, K.KSemi)) { next_tok(&p) }
+            if (is_k(&p, K.KLBrace)) { skip_block_tokens(&p); if (is_k(&p, K.KRBrace)) { next_tok(&p) } }
+            skip_nl(&p)
+        } else if (is_ident(&p, "let") || is_ident(&p, "const") || is_ident(&p, "static")) {
+            next_tok(&p)
+            if (is_ident(&p, "mut")) { next_tok(&p) }
+            if (is_k(&p, K.KIdent)) {
+                bool m = p.len == st.str_length(name) && st.equals_n(p.text, name, p.len)
+                if (m) { return true }
+            }
+            while (!is_k(&p, K.KEof) && !is_k(&p, K.KNl)) { next_tok(&p) }
+            skip_nl(&p)
+        } else {
+            next_tok(&p)
+        }
+    }
+    return false
+}
 fn is_user_fn(*u8 src, i64 src_n, *u8 fname) -> bool {
     P q = P { src: src, n: src_n, i: 0, line: 1, col: 1, kind: k_id(K.KEof), text: src, len: 0, tline: 1, tcol: 1, err: false }
     next_tok(&q); skip_nl(&q)
@@ -4429,6 +4454,17 @@ fn sem_check(*u8 src, i64 src_n, *u8 file) -> bool {
                                 }
                             }
                             continue
+                        }
+                        if ((is_k(&p, K.KEq) || is_k(&p, K.KPlusEq) || is_k(&p, K.KMinusEq) || is_k(&p, K.KStarEq) || is_k(&p, K.KSlashEq) || is_k(&p, K.KPercentEq)) && !cg_is_local_name(localbuf, local_len, nm) && !has_global_let(src, src_n, nm)) {
+                            *u8 emsg = str_cat2("undeclared variable: ", nm)
+                            *u8 lmsg = alloc(32)
+                            *i64 lmlen = alloc(8) as *i64
+                            *lmlen = 0
+                            buf_add(lmsg, lmlen, " line ")
+                            buf_add_int(lmsg, lmlen, line as i64)
+                            emsg = str_cat2(emsg, lmsg)
+                            diag_display(src, src_n, line, ncol, nlen, file, "E101", emsg, "declare it with `let name = ...` or check the spelling")
+                            return false
                         }
                         if (is_k(&p, K.KLParen)) {
                             bool known = sem_is_builtin(nm) || sem_is_control_word(nm) || sym_has(tab, count, nm, sym_kind_fn()) || sym_has(tab, count, nm, sym_kind_extern()) || sym_has(tab, count, nm, sym_kind_struct()) || sym_has(tab, count, nm, sym_kind_enum()) || sym_has(tab, count, nm, sym_kind_alias()) || cg_is_local_name(localbuf, local_len, nm)

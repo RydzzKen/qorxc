@@ -1745,6 +1745,20 @@ grep -Fq "Error[E107]:" "$tmpdir/diag_sem_ret_sh.out" || fail "selfhost missing 
 grep -Fq -- "--> $tmpdir/diag_sem_ret.qrx:2:5" "$tmpdir/diag_sem_ret_sh.out" || fail "selfhost missing return span"
 grep -Fq "= help: return a value of the declared type" "$tmpdir/diag_sem_ret_sh.out" || fail "selfhost missing return help"
 grep -Fq "= help: return a value of the declared type" "$tmpdir/diag_sem_ret_rust.out" || fail "Rust missing return help"
+cat >"$tmpdir/diag_undecl.qrx" << 'Q'
+fn main() -> i32 {
+    x = 1
+    return 0
+}
+Q
+env NO_COLOR=1 "$QORXC" "$tmpdir/diag_undecl.qrx" >"$tmpdir/diag_undecl_rust.out" 2>&1 || true
+env NO_COLOR=1 "$tmpdir/qorxselfc" "$tmpdir/diag_undecl.qrx" >"$tmpdir/diag_undecl_sh.out" 2>&1 || true
+grep -Fq "Error[E101]:" "$tmpdir/diag_undecl_rust.out" || fail "Rust undeclared variable assignment code"
+grep -Fq "undeclared variable" "$tmpdir/diag_undecl_rust.out" || fail "Rust undeclared variable assignment message"
+grep -Fq "Error[E101]:" "$tmpdir/diag_undecl_sh.out" || fail "selfhost undeclared variable assignment code"
+grep -Fq "undeclared variable" "$tmpdir/diag_undecl_sh.out" || fail "selfhost undeclared variable assignment message"
+grep -Fq "= help:" "$tmpdir/diag_undecl_sh.out" || fail "selfhost undeclared variable assignment help"
+
 pass "semantic diagnostic codes, spans, and help"
 
 cat >"$tmpdir/diag_nomain.qrx" << 'Q'
