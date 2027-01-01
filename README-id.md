@@ -80,6 +80,8 @@ qorxc std list                         # daftar modul std bawaan
 qorxc std install --prefix "$HOME/.local"   # pasang source std ke disk
 qorxc std which process                # tampilkan lokasi resolusi modul
 qorxc std paths                        # tampilkan direktori std yang dicari
+qorxc upgrade --check                  # cek update compiler
+qorxc upgrade                          # upgrade ke rilis terbaru
 qorxc --help
 ```
 

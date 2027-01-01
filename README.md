@@ -80,6 +80,8 @@ qorxc std list                         # list bundled std modules
 qorxc std install --prefix "$HOME/.local"   # install std sources to disk
 qorxc std which process                # show where a module resolves from
 qorxc std paths                        # show searched std directories
+qorxc upgrade --check                  # check for compiler updates
+qorxc upgrade                          # upgrade to the latest release
 qorxc --help
 ```
 
