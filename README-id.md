@@ -152,7 +152,7 @@ fn main() -> i32 {
 
 Semantik modul lebih lengkap, fat slice, semantik cast/volatile penuh, API atomics/memory-order lebih lengkap, layer stdlib/runtime penuh.
 
-Lihat [docs/ROADMAP.md](docs/ROADMAP.md) untuk roadmap hidup lengkap beserta kriterianya, [PRD.md](PRD.md) untuk arah desain awal, dan [CHANGELOG.md](CHANGELOG.md) untuk perubahan.
+Lihat [docs/ROADMAP.md](docs/ROADMAP.md) untuk roadmap hidup lengkap beserta kriterianya, [docs/archive/PRD.md](docs/archive/PRD.md) untuk draf desain awal yang diarsipkan, dan [CHANGELOG.md](CHANGELOG.md) untuk perubahan.
 
 ## Lisensi
 

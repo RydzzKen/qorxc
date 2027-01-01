@@ -4153,6 +4153,7 @@ fn sem_is_type_name(*u8 name) -> bool {
     if (st.str_equal(name, "u8")) { return true }
     if (st.str_equal(name, "bool")) { return true }
     if (st.str_equal(name, "usize")) { return true }
+    if (st.str_equal(name, "str")) { return true }
     return false
 }
 
@@ -4427,7 +4428,7 @@ fn sem_check(*u8 src, i64 src_n, *u8 file) -> bool {
                             continue
                         }
                         // typed local declaration: <type> <name> = ...
-                        if (sem_is_type_name(nm) && is_k(&p, K.KIdent)) {
+                        if ((sem_is_type_name(nm) || sym_has(tab, count, nm, sym_kind_struct()) || sym_has(tab, count, nm, sym_kind_enum()) || sym_has(tab, count, nm, sym_kind_alias())) && is_k(&p, K.KIdent)) {
                             *u8 ln = emit_copy_name(&p)
                             i32 vty = ty_i64()
                             if (st.str_equal(nm, "bool")) { vty = ty_bool() }
@@ -6296,6 +6297,30 @@ fn m8e_dir_exists(*u8 path) -> bool {
     return *p == 121 && *((buf as i64 + 1) as *u8) == 101 && *((buf as i64 + 2) as *u8) == 115
 }
 
+fn m8e_file_exists(*u8 path) -> bool {
+    *u8 cmd = str_cat3("test -f '", path, "' && echo yes")
+    *u8 f = popen(cmd, "r")
+    if (f == 0 as *u8) { return false }
+    *u8 buf = alloc(8)
+    i64 n = fread(buf, 1, 7, f)
+    pclose(f)
+    if (n < 3) { return false }
+    *u8 p = buf as *u8
+    return *p == 121 && *((buf as i64 + 1) as *u8) == 101 && *((buf as i64 + 2) as *u8) == 115
+}
+
+fn m8e_cmd_exists(*u8 name) -> bool {
+    *u8 cmd = str_cat3("command -v ", name, " >/dev/null 2>&1 && echo yes")
+    *u8 f = popen(cmd, "r")
+    if (f == 0 as *u8) { return false }
+    *u8 buf = alloc(8)
+    i64 n = fread(buf, 1, 7, f)
+    pclose(f)
+    if (n < 3) { return false }
+    *u8 p = buf as *u8
+    return *p == 121 && *((buf as i64 + 1) as *u8) == 101 && *((buf as i64 + 2) as *u8) == 115
+}
+
 fn m8e_mingw_libgcc_dir(*u8 arch) -> *u8 {
     *u8 gcc = str_cat2(arch, "-gcc")
     *u8 cmd = str_cat3(gcc, " -print-libgcc-file-name 2>/dev/null", "")
@@ -7538,49 +7563,190 @@ fn m8e_compile_file(*u8 inpath, *u8 outbin, bool emit_llvm, bool strip, bool rel
         return 0
     }
 
+    *u8 obj_path = outbin
+    if (!freestanding) { obj_path = str_cat2(outbin, ".o") }
+
     *u8 cmd = alloc(8192)
     *cmd = 0
     *i64 clen = alloc(8) as *i64
     *clen = 0
-    m8e_shell_add(cmd, clen, "clang")
-    m8e_shell_add(cmd, clen, " -x ir ")
-    m8e_shell_quote_add(cmd, clen, ll_path)
-    m8e_shell_add(cmd, clen, " -o ")
-    m8e_shell_quote_add(cmd, clen, outbin)
-    if (ntarget != 0 as *u8) {
-        m8e_shell_add(cmd, clen, " -target ")
-        m8e_shell_quote_add(cmd, clen, ntarget)
+    bool emitted = false
+    if (!freestanding && m8e_cmd_exists("clang")) {
+        m8e_shell_add(cmd, clen, "clang -c -x ir ")
+        m8e_shell_quote_add(cmd, clen, ll_path)
+        m8e_shell_add(cmd, clen, " -o ")
+        m8e_shell_quote_add(cmd, clen, obj_path)
+        if (ntarget != 0 as *u8) {
+            m8e_shell_add(cmd, clen, " -target ")
+            m8e_shell_quote_add(cmd, clen, ntarget)
+        }
+        if (!st.contains(ntarget, "windows")) { m8e_shell_add(cmd, clen, " -fPIC") }
+        if (release) { m8e_shell_add(cmd, clen, " -O2") }
+        i32 rc_cc = system(cmd)
+        if (rc_cc != 0) {
+            m8e_err("clang failed while emitting object", "inspect the compiler diagnostics above, check that the target toolchain is installed, or use --emit-llvm to inspect the generated IR")
+            return 1
+        }
+        emitted = true
     }
-    if (release && !freestanding) {
-        m8e_shell_add(cmd, clen, " -O2")
-    }
-    if (freestanding) {
-        m8e_shell_add(cmd, clen, " -c -ffreestanding -nostdlib")
-    }
-    if (strip && !freestanding) {
-        m8e_shell_add(cmd, clen, " -Wl,--strip-all -Wl,--build-id=none")
-    }
-    if (st.contains(ntarget, "windows-gnu") && !freestanding) {
-        *u8 march = m8e_mingw_arch(ntarget)
-        if (march != 0 as *u8) {
-            *u8 sysroot = str_cat2("/usr/", march)
-            if (m8e_dir_exists(sysroot)) {
-                m8e_shell_add(cmd, clen, " --sysroot=")
-                m8e_shell_add(cmd, clen, sysroot)
-            }
-            *u8 libgcc = m8e_mingw_libgcc_dir(march)
-            if (libgcc != 0 as *u8) {
-                m8e_shell_add(cmd, clen, " -L ")
-                m8e_shell_quote_add(cmd, clen, libgcc)
-            }
+    if (!emitted) {
+        m8e_shell_add(cmd, clen, "llc -filetype=obj")
+        if (ntarget != 0 as *u8) {
+            m8e_shell_add(cmd, clen, " -mtriple=")
+            m8e_shell_add(cmd, clen, ntarget)
+        }
+        if (!freestanding && !st.contains(ntarget, "windows")) {
+            m8e_shell_add(cmd, clen, " --relocation-model=pic")
+        }
+        if (release) {
+            m8e_shell_add(cmd, clen, " -O2")
+        }
+        m8e_shell_add(cmd, clen, " ")
+        m8e_shell_quote_add(cmd, clen, ll_path)
+        m8e_shell_add(cmd, clen, " -o ")
+        m8e_shell_quote_add(cmd, clen, obj_path)
+        i32 rc = system(cmd)
+        if (rc != 0) {
+            m8e_err("llc failed while emitting object", "install LLVM tools and make sure `llc` is available on PATH, check that the target is supported by your LLVM installation, or use --emit-llvm to inspect the generated IR")
+            return 1
         }
     }
-    i32 rc = system(cmd)
-    if (rc != 0) {
-        if (m8e_target_is_windows(target) && !freestanding) {
-            m8e_err("clang failed while linking a Windows target", "install mingw-w64 for GNU Windows targets, use --emit-llvm to inspect IR, or use --freestanding for an object file")
+    if (freestanding) {
+        return 0
+    }
+
+    *u8 linker = 0 as *u8
+    if (m8e_cmd_exists("ld.lld")) { linker = "ld.lld" }
+    if (linker == 0 as *u8 && m8e_cmd_exists("ld")) { linker = "ld" }
+    if (linker == 0 as *u8) {
+        m8e_err("no linker found (required to link)", "install LLVM lld (`ld.lld`) or a system linker, or use --emit-llvm/--freestanding")
+        remove(obj_path)
+        return 1
+    }
+
+    *u8 lcmd = alloc(8192)
+    *lcmd = 0
+    *i64 llen = alloc(8) as *i64
+    *llen = 0
+    m8e_shell_add(lcmd, llen, linker)
+
+    bool is_android = st.contains(ntarget, "android")
+    bool is_windows = st.contains(ntarget, "windows")
+    *u8 termux_lib = "/data/data/com.termux/files/usr/lib"
+    bool termux = m8e_file_exists(str_cat2(termux_lib, "/crtbegin_dynamic.o"))
+
+    if (is_windows && st.contains(ntarget, "windows-gnu")) {
+        *u8 march = m8e_mingw_arch(ntarget)
+        *u8 emu = 0 as *u8
+        if (st.starts_with(ntarget, "x86_64")) { emu = "i386pep" }
+        if (st.starts_with(ntarget, "i686")) { emu = "i386pe" }
+        if (emu != 0 as *u8) { m8e_shell_add(lcmd, llen, " -m "); m8e_shell_add(lcmd, llen, emu) }
+        if (march != 0 as *u8) {
+            *u8 sysroot = str_cat2("/usr/", march)
+            *u8 crt2 = str_cat3(sysroot, "/lib/crt2.o", "")
+            if (m8e_file_exists(crt2)) { m8e_shell_add(lcmd, llen, " "); m8e_shell_quote_add(lcmd, llen, crt2) }
+            *u8 libgcc = m8e_mingw_libgcc_dir(march)
+            m8e_shell_add(lcmd, llen, " ")
+            m8e_shell_quote_add(lcmd, llen, obj_path)
+            if (m8e_dir_exists(str_cat2(sysroot, "/lib"))) { m8e_shell_add(lcmd, llen, " -L "); m8e_shell_quote_add(lcmd, llen, str_cat2(sysroot, "/lib")) }
+            if (libgcc != 0 as *u8) { m8e_shell_add(lcmd, llen, " -L "); m8e_shell_quote_add(lcmd, llen, libgcc) }
+            m8e_shell_add(lcmd, llen, " -lmingw32 -lgcc -lgcc_eh -lmoldname -lmingwex -lmsvcrt -lkernel32 -lpthread -ladvapi32 -lshell32 -luser32 -lmingw32 -lmingwex")
         } else {
-            m8e_err("clang failed", "check clang and linker toolchain availability")
+            m8e_shell_add(lcmd, llen, " ")
+            m8e_shell_quote_add(lcmd, llen, obj_path)
+        }
+        m8e_shell_add(lcmd, llen, " -o ")
+        m8e_shell_quote_add(lcmd, llen, outbin)
+        if (strip) { m8e_shell_add(lcmd, llen, " -s") }
+    } else {
+        *u8 arch = "x86_64"
+        if (st.starts_with(ntarget, "aarch64")) { arch = "aarch64" }
+        if (st.starts_with(ntarget, "x86_64")) { arch = "x86_64" }
+        if (st.starts_with(ntarget, "i686") || st.starts_with(ntarget, "i386")) { arch = "i386" }
+        if (st.starts_with(ntarget, "arm")) { arch = "arm" }
+
+        *u8 dyn = "/lib64/ld-linux-x86-64.so.2"
+        if (is_android || termux) {
+            if (st.str_equal(arch, "aarch64") || st.str_equal(arch, "x86_64")) { dyn = "/system/bin/linker64" } else { dyn = "/system/bin/linker" }
+        } else {
+            if (st.str_equal(arch, "aarch64")) { dyn = "/lib/ld-linux-aarch64.so.1" }
+            if (st.str_equal(arch, "i386")) { dyn = "/lib/ld-linux.so.2" }
+            if (st.str_equal(arch, "arm")) { dyn = "/lib/ld-linux-armhf.so.3" }
+        }
+
+        m8e_shell_add(lcmd, llen, " -pie --dynamic-linker ")
+        m8e_shell_add(lcmd, llen, dyn)
+        m8e_shell_add(lcmd, llen, " -o ")
+        m8e_shell_quote_add(lcmd, llen, outbin)
+
+        if (is_android || termux) {
+            *u8 termux_prefix = "/data/data/com.termux/files/usr"
+            if (m8e_dir_exists(termux_prefix)) { m8e_shell_add(lcmd, llen, " --sysroot="); m8e_shell_add(lcmd, llen, termux_prefix) }
+            if (st.str_equal(arch, "aarch64")) { m8e_shell_add(lcmd, llen, " --fix-cortex-a53-843419") }
+            m8e_shell_add(lcmd, llen, " -z now -z relro -z max-page-size=16384 --no-rosegment --hash-style=gnu --eh-frame-hdr")
+            *u8 emu = "aarch64linux"
+            if (st.str_equal(arch, "x86_64")) { emu = "elf_x86_64" }
+            if (st.str_equal(arch, "i386")) { emu = "elf_i386" }
+            if (st.str_equal(arch, "arm")) { emu = "armelf_linux_eabi" }
+            m8e_shell_add(lcmd, llen, " -m ")
+            m8e_shell_add(lcmd, llen, emu)
+            m8e_shell_add(lcmd, llen, " -rpath ")
+            m8e_shell_quote_add(lcmd, llen, str_cat2(termux_prefix, "/lib"))
+
+            *u8 crtbegin = str_cat2(termux_lib, "/crtbegin_dynamic.o")
+            *u8 crtend = str_cat2(termux_lib, "/crtend_android.o")
+            if (m8e_file_exists(crtbegin)) { m8e_shell_add(lcmd, llen, " "); m8e_shell_quote_add(lcmd, llen, crtbegin) }
+            m8e_shell_add(lcmd, llen, " ")
+            m8e_shell_quote_add(lcmd, llen, obj_path)
+            if (m8e_dir_exists(termux_lib)) { m8e_shell_add(lcmd, llen, " -L "); m8e_shell_quote_add(lcmd, llen, termux_lib) }
+            if (m8e_dir_exists("/system/lib64")) { m8e_shell_add(lcmd, llen, " -L /system/lib64") }
+            if (m8e_dir_exists("/system/lib")) { m8e_shell_add(lcmd, llen, " -L /system/lib") }
+
+            *u8 builtins = 0 as *u8
+            if (st.str_equal(arch, "aarch64")) {
+                builtins = "/data/data/com.termux/files/usr/lib/clang/21/lib/linux/libclang_rt.builtins-aarch64-android.a"
+                if (!m8e_file_exists(builtins)) { builtins = 0 as *u8 }
+            }
+            if (builtins != 0 as *u8) { m8e_shell_add(lcmd, llen, " "); m8e_shell_quote_add(lcmd, llen, builtins) }
+            if (m8e_file_exists(str_cat2(termux_lib, "/libunwind.a"))) { m8e_shell_add(lcmd, llen, " -l:libunwind.a") }
+            m8e_shell_add(lcmd, llen, " -ldl -lc")
+            if (builtins != 0 as *u8) { m8e_shell_add(lcmd, llen, " "); m8e_shell_quote_add(lcmd, llen, builtins) }
+            if (m8e_file_exists(str_cat2(termux_lib, "/libunwind.a"))) { m8e_shell_add(lcmd, llen, " -l:libunwind.a") }
+            m8e_shell_add(lcmd, llen, " -ldl")
+            if (m8e_file_exists(crtend)) { m8e_shell_add(lcmd, llen, " "); m8e_shell_quote_add(lcmd, llen, crtend) }
+        } else {
+            *u8 multi = "x86_64-linux-gnu"
+            if (st.str_equal(arch, "aarch64")) { multi = "aarch64-linux-gnu" }
+            if (st.str_equal(arch, "i386")) { multi = "i386-linux-gnu" }
+            if (st.str_equal(arch, "arm")) { multi = "arm-linux-gnueabihf" }
+            *u8 crt1 = str_cat3("/usr/lib/", multi, "/Scrt1.o")
+            if (!m8e_file_exists(crt1)) { crt1 = str_cat3("/usr/lib/", multi, "/crt1.o") }
+            *u8 crti = str_cat3("/usr/lib/", multi, "/crti.o")
+            *u8 crtn = str_cat3("/usr/lib/", multi, "/crtn.o")
+            if (m8e_file_exists(crt1)) { m8e_shell_add(lcmd, llen, " "); m8e_shell_quote_add(lcmd, llen, crt1) }
+            if (m8e_file_exists(crti)) { m8e_shell_add(lcmd, llen, " "); m8e_shell_quote_add(lcmd, llen, crti) }
+            m8e_shell_add(lcmd, llen, " ")
+            m8e_shell_quote_add(lcmd, llen, obj_path)
+            *u8 libdir = str_cat2("/usr/lib/", multi)
+            if (m8e_dir_exists(libdir)) { m8e_shell_add(lcmd, llen, " -L "); m8e_shell_quote_add(lcmd, llen, libdir) }
+            if (m8e_dir_exists("/usr/lib64")) { m8e_shell_add(lcmd, llen, " -L /usr/lib64") }
+            if (m8e_dir_exists("/usr/lib")) { m8e_shell_add(lcmd, llen, " -L /usr/lib") }
+            if (m8e_dir_exists("/lib64")) { m8e_shell_add(lcmd, llen, " -L /lib64") }
+            if (m8e_dir_exists("/lib")) { m8e_shell_add(lcmd, llen, " -L /lib") }
+            m8e_shell_add(lcmd, llen, " -lc")
+            if (m8e_file_exists(crtn)) { m8e_shell_add(lcmd, llen, " "); m8e_shell_quote_add(lcmd, llen, crtn) }
+        }
+
+        if (strip) { m8e_shell_add(lcmd, llen, " -s --build-id=none") }
+    }
+
+    i32 lrc = system(lcmd)
+    remove(obj_path)
+    if (lrc != 0) {
+        if (is_windows) {
+            m8e_err("linking failed while linking a Windows target", "install mingw-w64 and lld for GNU Windows targets, use --emit-llvm to inspect IR, or use --freestanding for an object file")
+        } else {
+            m8e_err("linking failed", "install LLVM lld (`ld.lld`) and libc development files for the target, or use --emit-llvm/--freestanding")
         }
         return 1
     }

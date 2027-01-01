@@ -2,7 +2,7 @@
 
 This cheatsheet documents the language features currently implemented by `qorxc`.
 For milestones and planned features (including memory safety/ownership), see [ROADMAP.md](ROADMAP.md).
-For the original design direction, see [PRD.md](../PRD.md).
+For the archived original design draft, see [docs/archive/PRD.md](archive/PRD.md).
 
 ## Table of Contents
 

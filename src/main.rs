@@ -563,6 +563,310 @@ fn cmd_std(args: &[String]) {
     }
 }
 
+fn find_cmd(candidates: &[&str]) -> Option<String> {
+    for c in candidates {
+        if Command::new(c).arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok() {
+            return Some((*c).to_string());
+        }
+        if Command::new(c).arg("-v").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok() {
+            return Some((*c).to_string());
+        }
+    }
+    None
+}
+
+fn first_existing(paths: &[String]) -> Option<String> {
+    for p in paths {
+        if std::path::Path::new(p).exists() { return Some(p.clone()); }
+    }
+    None
+}
+
+fn link_object(obj: &std::path::Path, out: &std::path::Path, triple: &str, strip: bool) {
+    let linker = find_cmd(&["ld.lld", "ld"]).unwrap_or_else(|| fail_with_hint(
+        "no linker found (required to link)",
+        Some("install LLVM lld (`ld.lld`) or a system linker, or use --emit-llvm/--freestanding"),
+    ));
+
+    let mut cmd = Command::new(&linker);
+    let mut is_android = triple.contains("android");
+    let mut is_windows = triple.contains("windows");
+    let mut is_linux = triple.contains("linux") || is_android;
+
+    if is_windows && triple.contains("gnu") {
+        let mingw_arch = if triple.starts_with("x86_64") { "x86_64-w64-mingw32" }
+            else if triple.starts_with("i686") { "i686-w64-mingw32" }
+            else if triple.starts_with("aarch64") { "aarch64-w64-mingw32" }
+            else { "" };
+        let emu = if triple.starts_with("x86_64") { "i386pep" }
+            else if triple.starts_with("i686") { "i386pe" }
+            else { "" };
+        if !emu.is_empty() {
+            cmd.arg("-m").arg(emu);
+        }
+        let sysroot = format!("/usr/{}", mingw_arch);
+        let crt2 = first_existing(&[
+            format!("{}/lib/crt2.o", sysroot),
+            format!("/usr/{}/sys-root/mingw/lib/crt2.o", mingw_arch),
+        ]);
+        let crtbegin = find_mingw_gcc_crt(mingw_arch, "crtbegin.o");
+        let crtend = find_mingw_gcc_crt(mingw_arch, "crtend.o");
+        if let Some(p) = crt2 { cmd.arg(p); }
+        if let Some(p) = crtbegin { cmd.arg(p); }
+        cmd.arg(obj);
+        // common mingw lib paths
+        let mut lib_candidates = vec![
+            format!("{}/lib", sysroot),
+            format!("/usr/{}/lib", mingw_arch),
+        ];
+        if let Some(gccdir) = find_mingw_gcc_dir(mingw_arch) {
+            lib_candidates.push(gccdir);
+        }
+        for p in &lib_candidates {
+            if std::path::Path::new(p).exists() { cmd.arg("-L").arg(p); }
+        }
+        cmd.args(["-lmingw32", "-lgcc", "-lgcc_eh", "-lmoldname", "-lmingwex", "-lmsvcrt", "-lkernel32", "-lpthread", "-ladvapi32", "-lshell32", "-luser32"]);
+        if let Some(p) = crtend { cmd.arg(p); }
+        cmd.arg("-o").arg(out);
+    } else if is_linux {
+        let termux_lib = "/data/data/com.termux/files/usr/lib";
+        let termux = std::path::Path::new(&format!("{}/crtbegin_dynamic.o", termux_lib)).exists();
+        let arch = if triple.starts_with("aarch64") { "aarch64" }
+            else if triple.starts_with("x86_64") { "x86_64" }
+            else if triple.starts_with("i686") || triple.starts_with("i386") { "i386" }
+            else if triple.starts_with("arm") { "arm" }
+            else { "x86_64" };
+
+        let dynamic_linker = if is_android || termux {
+            if arch == "aarch64" || arch == "x86_64" { "/system/bin/linker64".to_string() }
+            else { "/system/bin/linker".to_string() }
+        } else {
+            match arch {
+                "aarch64" => "/lib/ld-linux-aarch64.so.1".to_string(),
+                "x86_64" => "/lib64/ld-linux-x86-64.so.2".to_string(),
+                "i386" => "/lib/ld-linux.so.2".to_string(),
+                "arm" => "/lib/ld-linux-armhf.so.3".to_string(),
+                _ => "/lib64/ld-linux-x86-64.so.2".to_string(),
+            }
+        };
+
+        cmd.arg("-pie");
+        cmd.arg("--dynamic-linker").arg(&dynamic_linker);
+        cmd.arg("-o").arg(out);
+
+        if is_android || termux {
+            let termux_prefix = "/data/data/com.termux/files/usr";
+            if std::path::Path::new(termux_prefix).exists() {
+                cmd.arg(format!("--sysroot={}", termux_prefix));
+            }
+            if arch == "aarch64" {
+                cmd.arg("--fix-cortex-a53-843419");
+            }
+            cmd.arg("-z").arg("now");
+            cmd.arg("-z").arg("relro");
+            cmd.arg("-z").arg("max-page-size=16384");
+            cmd.arg("--no-rosegment");
+            cmd.arg("--hash-style=gnu");
+            cmd.arg("--eh-frame-hdr");
+            let emu = match arch {
+                "aarch64" => "aarch64linux",
+                "x86_64" => "elf_x86_64",
+                "i386" => "elf_i386",
+                "arm" => "armelf_linux_eabi",
+                _ => "aarch64linux",
+            };
+            cmd.arg("-m").arg(emu);
+            cmd.arg("-rpath").arg(format!("{}/lib", termux_prefix));
+
+            let crtbegin = format!("{}/crtbegin_dynamic.o", termux_lib);
+            let crtend = format!("{}/crtend_android.o", termux_lib);
+            if std::path::Path::new(&crtbegin).exists() { cmd.arg(&crtbegin); }
+            cmd.arg(obj);
+            if std::path::Path::new(termux_lib).exists() { cmd.arg("-L").arg(termux_lib); }
+            let syslib64 = "/system/lib64";
+            let syslib = "/system/lib";
+            if std::path::Path::new(syslib64).exists() { cmd.arg("-L").arg(syslib64); }
+            if std::path::Path::new(syslib).exists() { cmd.arg("-L").arg(syslib); }
+
+            let builtins = find_clang_builtins(triple);
+            if let Some(ref b) = builtins { cmd.arg(b); }
+            if std::path::Path::new(&format!("{}/libunwind.a", termux_lib)).exists() {
+                cmd.arg("-l:libunwind.a");
+            }
+            cmd.arg("-ldl");
+            cmd.arg("-lc");
+            if let Some(ref b) = builtins { cmd.arg(b); }
+            if std::path::Path::new(&format!("{}/libunwind.a", termux_lib)).exists() {
+                cmd.arg("-l:libunwind.a");
+            }
+            cmd.arg("-ldl");
+            if std::path::Path::new(&crtend).exists() { cmd.arg(&crtend); }
+        } else {
+            // generic glibc linux
+            let multiarch = match arch {
+                "aarch64" => "aarch64-linux-gnu",
+                "x86_64" => "x86_64-linux-gnu",
+                "i386" => "i386-linux-gnu",
+                "arm" => "arm-linux-gnueabihf",
+                _ => "x86_64-linux-gnu",
+            };
+            let crt1 = first_existing(&[
+                format!("/usr/lib/{}/Scrt1.o", multiarch),
+                format!("/usr/lib/{}/crt1.o", multiarch),
+                "/usr/lib64/Scrt1.o".to_string(),
+                "/usr/lib/Scrt1.o".to_string(),
+            ]);
+            let crti = first_existing(&[
+                format!("/usr/lib/{}/crti.o", multiarch),
+                "/usr/lib64/crti.o".to_string(),
+                "/usr/lib/crti.o".to_string(),
+            ]);
+            let crtn = first_existing(&[
+                format!("/usr/lib/{}/crtn.o", multiarch),
+                "/usr/lib64/crtn.o".to_string(),
+                "/usr/lib/crtn.o".to_string(),
+            ]);
+            // try to find gcc crtbegin/end
+            let crtbegin = find_gcc_crt(multiarch, "crtbeginS.o").or_else(|| find_gcc_crt(multiarch, "crtbegin.o"));
+            let crtend = find_gcc_crt(multiarch, "crtendS.o").or_else(|| find_gcc_crt(multiarch, "crtend.o"));
+
+            if let Some(p) = crt1 { cmd.arg(p); }
+            if let Some(p) = crti { cmd.arg(p); }
+            if let Some(p) = crtbegin { cmd.arg(p); }
+            cmd.arg(obj);
+            let libdirs = vec![
+                format!("/usr/lib/{}", multiarch),
+                "/usr/lib64".to_string(),
+                "/usr/lib".to_string(),
+                "/lib64".to_string(),
+                "/lib".to_string(),
+            ];
+            for p in &libdirs {
+                if std::path::Path::new(p).exists() { cmd.arg("-L").arg(p); }
+            }
+            if let Some(p) = find_gcc_libdir(multiarch) { cmd.arg("-L").arg(p); }
+            cmd.arg("-lc");
+            cmd.arg("-lgcc_s");
+            cmd.arg("-lgcc");
+            if let Some(p) = crtend { cmd.arg(p); }
+            if let Some(p) = crtn { cmd.arg(p); }
+        }
+    } else {
+        fail_with_hint(
+            &format!("unsupported target for built-in linker: {}", triple),
+            Some("use --emit-llvm to emit IR, or use --freestanding for an object file"),
+        );
+    }
+
+    if strip && !is_windows {
+        cmd.arg("-s");
+        cmd.arg("--build-id=none");
+    } else if strip && is_windows {
+        cmd.arg("-s");
+    }
+
+    let status = cmd.status().unwrap_or_else(|_| fail_with_hint(
+        &format!("linker not found: {}", linker),
+        Some("install LLVM lld (`ld.lld`) or a system linker, or use --emit-llvm/--freestanding"),
+    ));
+    if !status.success() {
+        fail_with_hint(
+            "linking failed",
+            Some("check linker diagnostics above; install lld/libc development files for the target, or use --emit-llvm to inspect the generated IR"),
+        );
+    }
+}
+
+fn find_mingw_gcc_crt(mingw_arch: &str, name: &str) -> Option<String> {
+    let root = format!("/usr/lib/gcc/{}", mingw_arch);
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        let mut versions: Vec<String> = entries.filter_map(|e| e.ok()).map(|e| e.path().to_string_lossy().to_string()).collect();
+        versions.sort();
+        versions.reverse();
+        for v in versions {
+            let p = format!("{}/{}", v, name);
+            if std::path::Path::new(&p).exists() { return Some(p); }
+        }
+    }
+    None
+}
+
+fn find_clang_builtins(triple: &str) -> Option<String> {
+    let arch = if triple.starts_with("aarch64") { "aarch64" }
+        else if triple.starts_with("x86_64") { "x86_64" }
+        else if triple.starts_with("i686") || triple.starts_with("i386") { "i686" }
+        else if triple.starts_with("arm") { "arm" }
+        else { "" };
+    if arch.is_empty() { return None; }
+    let os = if triple.contains("android") { "android" } else if triple.contains("linux") { "linux" } else { "" };
+    if os.is_empty() { return None; }
+    let name = format!("libclang_rt.builtins-{}-{}.a", arch, os);
+    // common Termux/clang layouts
+    let roots = [
+        "/data/data/com.termux/files/usr/lib/clang".to_string(),
+        "/usr/lib/clang".to_string(),
+        "/usr/lib/llvm".to_string(),
+    ];
+    for root in &roots {
+        if let Ok(entries) = std::fs::read_dir(root) {
+            let mut versions: Vec<String> = entries.filter_map(|e| e.ok()).map(|e| e.path().to_string_lossy().to_string()).collect();
+            versions.sort();
+            versions.reverse();
+            for v in versions {
+                let p = format!("{}/lib/linux/{}", v, name);
+                if std::path::Path::new(&p).exists() { return Some(p); }
+                // also try lib/<triple>/
+                let p2 = format!("{}/lib/{}/{}", v, triple.split('-').take(2).collect::<Vec<_>>().join("-"), name);
+                if std::path::Path::new(&p2).exists() { return Some(p2); }
+            }
+        }
+    }
+    None
+}
+
+fn find_mingw_gcc_dir(mingw_arch: &str) -> Option<String> {
+    let root = format!("/usr/lib/gcc/{}", mingw_arch);
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        let mut versions: Vec<String> = entries.filter_map(|e| e.ok()).map(|e| e.path().to_string_lossy().to_string()).collect();
+        versions.sort();
+        versions.reverse();
+        for v in versions {
+            if std::path::Path::new(&v).is_dir() { return Some(v); }
+        }
+    }
+    None
+}
+
+fn find_gcc_crt(multiarch: &str, name: &str) -> Option<String> {
+    let roots = [format!("/usr/lib/gcc/{}", multiarch), "/usr/lib/gcc".to_string()];
+    for root in &roots {
+        if let Ok(entries) = std::fs::read_dir(root) {
+            let mut versions: Vec<String> = entries.filter_map(|e| e.ok()).map(|e| e.path().to_string_lossy().to_string()).collect();
+            versions.sort();
+            versions.reverse();
+            for v in versions {
+                let p = format!("{}/{}", v, name);
+                if std::path::Path::new(&p).exists() { return Some(p); }
+                // sometimes nested as /usr/lib/gcc/x86_64-linux-gnu/13/crtbeginS.o
+            }
+        }
+    }
+    None
+}
+
+fn find_gcc_libdir(multiarch: &str) -> Option<String> {
+    let root = format!("/usr/lib/gcc/{}", multiarch);
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        let mut versions: Vec<String> = entries.filter_map(|e| e.ok()).map(|e| e.path().to_string_lossy().to_string()).collect();
+        versions.sort();
+        versions.reverse();
+        for v in versions {
+            if std::path::Path::new(&v).is_dir() { return Some(v); }
+        }
+    }
+    None
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
@@ -924,58 +1228,74 @@ fn main() {
         return;
     }
 
-    let mut cmd = Command::new("clang");
-    cmd.arg(&ll).arg("-o").arg(&out);
-    cmd.arg("-target").arg(&triple);
-    if release && !freestanding {
-        cmd.arg("-O2");
-    }
+    let obj = if freestanding {
+        out.clone()
+    } else {
+        out.with_extension("o")
+    };
+
+    let mut emitted = false;
     if freestanding {
-        cmd.arg("-c").arg("-ffreestanding").arg("-nostdlib");
-    }
-    if strip && !freestanding {
-        cmd.arg("-Wl,--strip-all").arg("-Wl,--build-id=none");
-    }
-    if triple.contains("windows-gnu") && !freestanding {
-        // Help clang find mingw-w64 sysroot and libgcc on common Linux layouts.
-        let mingw_arch = if triple.starts_with("x86_64") { "x86_64-w64-mingw32" }
-            else if triple.starts_with("i686") { "i686-w64-mingw32" }
-            else if triple.starts_with("aarch64") { "aarch64-w64-mingw32" }
-            else { "" };
-        if !mingw_arch.is_empty() {
-            let sysroot = std::path::PathBuf::from(format!("/usr/{}", mingw_arch));
-            if sysroot.exists() {
-                cmd.arg(format!("--sysroot={}", sysroot.display()));
-            }
-            let gcc = format!("{}-gcc", mingw_arch);
-            if let Ok(outp) = Command::new(&gcc).arg("-print-libgcc-file-name").output() {
-                if outp.status.success() {
-                    let p = String::from_utf8_lossy(&outp.stdout).trim().to_string();
-                    if !p.is_empty() {
-                        let libdir = std::path::Path::new(&p).parent().map(|d| d.to_path_buf());
-                        if let Some(dir) = libdir {
-                            if dir.exists() { cmd.arg("-L").arg(dir); }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let status = cmd.status().unwrap_or_else(|_| fail_with_hint(
-        "clang not found (required to build)",
-        Some("install clang and make sure it is available on PATH"),
-    ));
-    if !status.success() {
-        if triple.contains("windows") && !freestanding {
+        let mut llc = Command::new("llc");
+        llc.arg("-filetype=obj");
+        llc.arg(format!("-mtriple={}", triple));
+        if release { llc.arg("-O2"); }
+        llc.arg(&ll).arg("-o").arg(&obj);
+        let st = llc.status().unwrap_or_else(|_| fail_with_hint(
+            "llc not found (required to emit object files)",
+            Some("install LLVM tools and make sure `llc` is available on PATH, or use --emit-llvm to inspect the generated IR"),
+        ));
+        if !st.success() {
             fail_with_hint(
-                "clang failed while linking a Windows target",
-                Some("install mingw-w64 for GNU Windows targets and put its sysroot on PATH, use --emit-llvm to inspect IR, or use --freestanding for an object file"),
+                "llc failed while emitting object",
+                Some("inspect the llc diagnostics above, check that the target is supported by your LLVM installation, or use --emit-llvm to inspect the generated IR"),
             );
         }
-        fail_with_hint(
-            "clang failed",
-            Some("inspect the clang diagnostics above, check that the target toolchain is installed, or use --emit-llvm to inspect the generated IR"),
-        );
+        emitted = true;
+    } else {
+        // Prefer clang for hosted IR->object emission for compatibility; fall back to llc.
+        let have_clang = Command::new("clang").arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok();
+        if have_clang {
+            let mut cc = Command::new("clang");
+            cc.arg("-c").arg("-x").arg("ir").arg(&ll).arg("-o").arg(&obj);
+            cc.arg("-target").arg(&triple);
+            if !triple.contains("windows") { cc.arg("-fPIC"); }
+            if release { cc.arg("-O2"); }
+            let st = cc.status().unwrap_or_else(|_| fail_with_hint(
+                "clang not found (required to emit object files)",
+                Some("install clang or LLVM llc, or use --emit-llvm to inspect the generated IR"),
+            ));
+            if !st.success() {
+                fail_with_hint(
+                    "clang failed while emitting object",
+                    Some("inspect the clang diagnostics above, check that the target toolchain is installed, or use --emit-llvm to inspect the generated IR"),
+                );
+            }
+            emitted = true;
+        }
+        if !emitted {
+            let mut llc = Command::new("llc");
+            llc.arg("-filetype=obj");
+            llc.arg(format!("-mtriple={}", triple));
+            if !triple.contains("windows") { llc.arg("--relocation-model=pic"); }
+            if release { llc.arg("-O2"); }
+            llc.arg(&ll).arg("-o").arg(&obj);
+            let st = llc.status().unwrap_or_else(|_| fail_with_hint(
+                "llc not found (required to emit object files)",
+                Some("install LLVM tools and make sure `llc` is available on PATH, or use --emit-llvm to inspect the generated IR"),
+            ));
+            if !st.success() {
+                fail_with_hint(
+                    "llc failed while emitting object",
+                    Some("inspect the llc diagnostics above, check that the target is supported by your LLVM installation, or use --emit-llvm to inspect the generated IR"),
+                );
+            }
+        }
+    }
+
+    if !freestanding {
+        link_object(&obj, &out, &triple, strip);
+        let _ = std::fs::remove_file(&obj);
     }
 
     if run {

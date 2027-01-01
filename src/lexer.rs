@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn prd_examples_tokenize() {
-        let prd = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/PRD.md")).unwrap();
+        let prd = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/archive/PRD.md")).unwrap();
         let mut blocks = Vec::new();
         let mut cur = None::<String>;
         for line in prd.lines() {

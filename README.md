@@ -152,7 +152,7 @@ fn main() -> i32 {
 
 Richer module system semantics, fat slices, full casts/volatile semantics, richer atomics/memory-order API, full stdlib/runtime layers.
 
-See [docs/ROADMAP.md](docs/ROADMAP.md) for the full living roadmap and criteria, [PRD.md](PRD.md) for the original design direction, and [CHANGELOG.md](CHANGELOG.md) for changes.
+See [docs/ROADMAP.md](docs/ROADMAP.md) for the full living roadmap and criteria, [docs/archive/PRD.md](docs/archive/PRD.md) for the archived original design draft, and [CHANGELOG.md](CHANGELOG.md) for changes.
 
 ## License
 

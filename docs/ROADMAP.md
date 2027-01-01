@@ -1,7 +1,7 @@
 # Qorx Roadmap
 
 This is the living roadmap for Qorx (`qorxc`, `.qrx`).
-[PRD.md](../PRD.md) holds the original design rationale and open decisions; this file tracks milestones and what is actually implemented.
+[docs/archive/PRD.md](archive/PRD.md) holds the archived original design rationale and open decisions; this file tracks milestones and what is actually implemented.
 
 ## Direction
 
@@ -119,6 +119,10 @@ M8d (self-hosting) is split into stages:
   - E3: the selfhost compiler embeds a generated std bundle (`scripts/gen-selfhost-std-bundle.py` -> `selfhost/src/std_bundle.qrx`), implements `std list/install/which/paths` plus `install-std`/`--help-std`, honors `QORX_STD_PATH` (override replaces default filesystem search), searches base/cwd/executable-relative (`std`, `../std`, `../../std`, `../share/qorx/std`, `../lib/qorx/std`), XDG/HOME, and system std directories, and emits informative `E201`/`E202` diagnostics on stderr with searched paths, bundled modules, and hints.
   - E4: `scripts/install-selfhost.sh` builds the selfhost compiler with a bootstrap `qorxc` (or `QORXC`/`--bootstrap`), installs it as `<prefix>/bin/qorxc` (default `$HOME/.local`), writes std to `<prefix>/share/qorx/std` by default, supports `--bindir`, `--no-std`, and `--fixed-point`, and works as a drop-in global compiler from any directory with the executable-relative std layout and embedded std.
 
+### Optional ecosystem backlog
+
+- `[ ]` (optional) Type introspection helper (`std/type` or builtin): compile-time type name/id for an expression or type (example idea: `type.data_id("hello")` -> `<id 'str'>`) for debugging/logging. Requires compiler intrinsic support in Rust and selfhost compilers (not a pure std module and not runtime reflection); API/name/format still to be decided.
+
 ## Phase 4 — Memory safety and ownership (planned)
 
 **Goal: memory safety without sacrificing performance and without requiring a garbage collector.**
@@ -183,7 +187,7 @@ Notes:
 
 ## Related documents
 
-- [PRD.md](../PRD.md) — original design draft and open decisions (temporary; may be archived/removed later).
+- [docs/archive/PRD.md](archive/PRD.md) — archived original design draft and open decisions.
 - [README.md](../README.md) — project overview and quick start.
 - [docs/cheatsheet.md](cheatsheet.md) — implemented language subset reference.
 - [CHANGELOG.md](../CHANGELOG.md) — change history.
